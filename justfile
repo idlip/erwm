@@ -28,3 +28,25 @@ refs-update:
 try:
     test -n "$WAYLAND_DISPLAY"
     timeout 1800 river -no-xwayland -c 'emacs -Q -L . -l docs/try.el; kill $PPID' 2>&1 | tee docs/run.log
+
+# Run the ERT tests.
+test:
+    emacs --batch -Q -L . -l test/erwm-test.el -f ert-run-tests-batch-and-exit
+
+# Byte-compile with warnings as errors, lint, then test.
+check: && test
+    #!/usr/bin/env bash
+    set -euo pipefail
+    package_directory=$(mktemp -d)
+    trap 'rm -f ./*.elc; rm -rf "$package_directory"' EXIT
+    emacs --batch -Q -L . --eval '(setq byte-compile-error-on-warn t)' \
+        -f batch-byte-compile erwm.el
+    checkdoc=$(emacs --batch -Q --eval '(checkdoc-file "erwm.el")' 2>&1)
+    [ -z "$checkdoc" ] || { echo "$checkdoc"; exit 1; }
+    emacs --batch -Q -L . \
+        --eval "(setq package-user-dir \"$package_directory\")" \
+        -l tools/lint/package-lint.el \
+        --eval '(setq package-lint-main-file "erwm.el")' \
+        -f package-lint-batch-and-exit erwm.el
+    emacs --batch -Q -L . -l tools/lint/xr.el -l tools/lint/relint.el \
+        -f relint-batch erwm.el

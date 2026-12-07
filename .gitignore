@@ -1,2 +1,5 @@
+*.elc
+CLAUDE.md
 docs/
+tools/
 .direnv/
