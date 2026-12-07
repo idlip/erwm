@@ -8,6 +8,7 @@
 
 (require 'ert)
 (require 'erwm)
+(require 'erwm-protocol)
 
 (defconst erwm-test--source
   (expand-file-name "../erwm.el"
@@ -93,6 +94,35 @@ SIGNATURE types the arguments of every message."
                    (list '((7 2 -2 42 9 nil "firefox" nil)
                            (7 2 -2 42 9 nil "firefox" nil))
                          (substring erwm-test--message 0 12))))))
+
+(ert-deftest erwm-test-typed-new-id ()
+  "A new id with an interface is a plain 32-bit id on the wire."
+  (let ((bytes (unibyte-string 1 0 0 0  0 0 12 0  5 0 0 0)))
+    (should (equal (erwm--encode-message 1 0 '((new-id wl-callback)) '(5))
+                   bytes))
+    (should (equal (erwm-test--decode-all bytes '((new-id wl-callback)))
+                   '(((1 0 5)) "")))))
+
+;;; Protocol table
+
+(defun erwm-test--message (interface kind opcode)
+  "Return message OPCODE of INTERFACE in the table.
+KIND is :requests or :events."
+  (aref (plist-get (alist-get interface erwm--protocol-interfaces) kind)
+        opcode))
+
+(ert-deftest erwm-test-protocol-table-matches-xml ()
+  "The table holds versions and signatures as the XML gives them."
+  ;; wayland.xml:141-147: bind has a new_id with no interface.
+  (should (equal (erwm-test--message 'wl-registry :requests 0)
+                 '(bind uint string uint new-id)))
+  ;; river-window-management-v1.xml:37 and :267, the seventh event.
+  (should (equal (plist-get (alist-get 'river-window-manager-v1
+                                       erwm--protocol-interfaces)
+                            :version)
+                 6))
+  (should (equal (erwm-test--message 'river-window-manager-v1 :events 6)
+                 '(window (new-id river-window-v1)))))
 
 (ert-deftest erwm-test-bad-input-signals-error ()
   "A message size below the header and an unknown type signal errors."

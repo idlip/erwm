@@ -81,12 +81,13 @@ SIZE counts the final null byte.  Return nil when SIZE is 0."
 (defun erwm--decode-arguments (bytes index signature)
   "Return the arguments in BYTES that start at INDEX.
 SIGNATURE is a list of argument types: `int', `uint', `object',
-`new-id' or `string'.  A null object or string becomes nil."
+`new-id', the list (new-id INTERFACE) or `string'.  A null object or
+string becomes nil."
   (cl-loop
    for type in signature
    collect (pcase type
              ('int (prog1 (erwm--read-int32 bytes index) (cl-incf index 4)))
-             ((or 'uint 'new-id)
+             ((or 'uint 'new-id `(new-id ,_))
               (prog1 (erwm--read-uint32 bytes index) (cl-incf index 4)))
              ('object
               (let ((id (erwm--read-uint32 bytes index)))
@@ -102,7 +103,7 @@ SIGNATURE is a list of argument types: `int', `uint', `object',
   "Return the wire size of VALUE of argument TYPE.
 A string VALUE must already be UTF-8 bytes."
   (pcase type
-    ((or 'int 'uint 'object 'new-id) 4)
+    ((or 'int 'uint 'object 'new-id `(new-id ,_)) 4)
     ('string (+ 4 (erwm--padded-size (erwm--string-size value))))
     (_ (error "erwm: Unsupported argument type %S" type))))
 
@@ -110,7 +111,8 @@ A string VALUE must already be UTF-8 bytes."
   "Store VALUE of argument TYPE in BYTES at INDEX.
 Return the index after it.  A string VALUE must already be UTF-8 bytes."
   (pcase type
-    ((or 'int 'uint 'new-id) (erwm--write-uint32 bytes index value))
+    ((or 'int 'uint 'new-id `(new-id ,_))
+     (erwm--write-uint32 bytes index value))
     ('object (erwm--write-uint32 bytes index (or value 0)))
     ('string
      (erwm--write-uint32 bytes index (erwm--string-size value))

@@ -33,20 +33,32 @@ try:
 test:
     emacs --batch -Q -L . -l test/erwm-test.el -f ert-run-tests-batch-and-exit
 
+# Rebuild erwm-protocol.el from the XML in protocol/.
+protocols:
+    emacs --batch -Q -l protocol/generate.el \
+        --eval '(erwm-generate-protocol-file "erwm-protocol.el")'
+
 # Byte-compile with warnings as errors, lint, then test.
 check: && test
     #!/usr/bin/env bash
     set -euo pipefail
     package_directory=$(mktemp -d)
-    trap 'rm -f ./*.elc; rm -rf "$package_directory"' EXIT
+    generated_directory=$(mktemp -d)
+    trap 'rm -f ./*.elc; rm -rf "$package_directory" "$generated_directory"' EXIT
+    emacs --batch -Q -l protocol/generate.el \
+        --eval "(erwm-generate-protocol-file \"$generated_directory/erwm-protocol.el\")"
+    diff -u erwm-protocol.el "$generated_directory/erwm-protocol.el" \
+        || { echo "erwm-protocol.el is stale: run just protocols"; exit 1; }
     emacs --batch -Q -L . --eval '(setq byte-compile-error-on-warn t)' \
-        -f batch-byte-compile erwm.el
-    checkdoc=$(emacs --batch -Q --eval '(checkdoc-file "erwm.el")' 2>&1)
-    [ -z "$checkdoc" ] || { echo "$checkdoc"; exit 1; }
+        -f batch-byte-compile erwm.el erwm-protocol.el
+    for file in erwm.el erwm-protocol.el; do
+        checkdoc=$(emacs --batch -Q --eval "(checkdoc-file \"$file\")" 2>&1)
+        [ -z "$checkdoc" ] || { echo "$checkdoc"; exit 1; }
+    done
     emacs --batch -Q -L . \
         --eval "(setq package-user-dir \"$package_directory\")" \
         -l tools/lint/package-lint.el \
         --eval '(setq package-lint-main-file "erwm.el")' \
-        -f package-lint-batch-and-exit erwm.el
+        -f package-lint-batch-and-exit erwm.el erwm-protocol.el
     emacs --batch -Q -L . -l tools/lint/xr.el -l tools/lint/relint.el \
-        -f relint-batch erwm.el
+        -f relint-batch erwm.el erwm-protocol.el
