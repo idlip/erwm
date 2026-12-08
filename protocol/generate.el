@@ -4,6 +4,12 @@
 
 ;; A development tool, not part of the package.  Run with: just protocols
 ;; The XML files come from river v0.5.2 and Wayland f2ecaa6.
+;;
+;; This is an Elisp wayland-scanner.  ewc-read in ewc.el (rau, commit
+;; 85a78f7, URL https://github.com/thkoch2001/rau) does the same job
+;; in a macro when the package compiles.  erwm writes erwm-protocol.el
+;; once instead, so users need neither libxml nor the XML.  The table
+;; is read by erwm--interface and erwm--decode-arguments in erwm.el.
 
 ;;; Code:
 
@@ -26,12 +32,16 @@
   "Each entry is (FILE INTERFACE...).  No INTERFACE means all of them.")
 
 (defun erwm-generate--symbol (name)
-  "Return NAME from the XML as a Lisp symbol, with hyphens."
+  "Return NAME from the XML as a Lisp symbol, with hyphens.
+The same mapping as ewc--node-name in ewc.el and as
+erwm--wire-symbol in erwm.el."
   (intern (string-replace "_" "-" name)))
 
 (defun erwm-generate--argument-types (argument)
   "Return the list of wire types for the XML node ARGUMENT.
-A `new_id' without an interface is sent as a string, a uint and an id."
+A `new_id' without an interface is sent as a string, a uint and an id:
+the Wayland book, Wire Format, new_id.  ewc--read-arg in ewc.el
+expands it in the same way."
   (let ((type (dom-attr argument 'type))
         (interface (dom-attr argument 'interface)))
     (cond ((and (equal type "new_id") interface)

@@ -1,4 +1,4 @@
-;;; erwm.el --- Emacs as the window manager for river -*- lexical-binding: t; -*-
+;;; erwm.el --- Emacs as river's window manager -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026 Dilip | Zororg
 
@@ -30,18 +30,44 @@
 ;; erwm makes Emacs the window manager for the river Wayland
 ;; compositor.  Each monitor shows one Emacs frame, each app window is
 ;; an Emacs buffer, and Emacs window commands do the layout.
+;;
+;; The code is in sections, read from the top.  Each section comment
+;; names the sources the section follows and the sections it uses.
+;; A docstring names only what belongs to that one function: the
+;; function it learned from, and where erwm differs and why.
+;;
+;; Sources, cited below by these short names:
+;;
+;; Wayland book: doc/book/src/Protocol.md in the Wayland repository,
+;; commit f2ecaa61a3a82944ae069de5413104ab7ba2109f.
+;; URL https://gitlab.freedesktop.org/wayland/wayland/-/blob/f2ecaa61a3a82944ae069de5413104ab7ba2109f/doc/book/src/Protocol.md
+;;
+;; libwayland: src/wayland-client.c and src/wayland-private.h in the
+;; same Wayland commit.  The C client library most programs use.
+;;
+;; ewc.el: the Wayland client in Elisp by Michael Bauer (EWX), now
+;; kept by Thomas Koch in rau, commit 85a78f7.
+;; URL https://github.com/thkoch2001/rau
+;;
+;; wayland.xml and the river XML: protocol/ in this repository.
 
 ;;; Code:
 
 (require 'cl-lib)
+(require 'erwm-protocol)
 
 ;;;; Wayland wire format
 
-;; See "Wire Format" in the Wayland book (doc/book/src/Protocol.md).
-;; Integers are little endian: Wayland uses the host byte order.
+;; Turns messages into bytes and back.  Every type, the header and the
+;; padding follow the Wayland book, Wire Format.  Integers are little
+;; endian: Wayland uses the host byte order, and `erwm--connect'
+;; refuses big-endian hosts.  ewc.el showed that pure Elisp can speak
+;; this format.  ewc.el packs with bindat; erwm reads and writes bytes
+;; with `aref' and `aset', which was 2 to 3 times faster in erwm's
+;; benchmark.  Used by: Connection.
 
 (defconst erwm--header-size 8
-  "Size in bytes of a Wayland message header.")
+  "Size in bytes of a Wayland message header: two 32-bit words.")
 
 (defsubst erwm--read-uint32 (bytes index)
   "Return the unsigned 32-bit integer in BYTES at INDEX."
@@ -57,14 +83,15 @@
 
 (defsubst erwm--write-uint32 (bytes index value)
   "Store VALUE as 32 bits in BYTES at INDEX.
-A negative VALUE is stored in two's complement."
+A negative VALUE is stored in two's complement, as an int is sent."
   (aset bytes index (logand value #xff))
   (aset bytes (+ index 1) (logand (ash value -8) #xff))
   (aset bytes (+ index 2) (logand (ash value -16) #xff))
   (aset bytes (+ index 3) (logand (ash value -24) #xff)))
 
 (defsubst erwm--padded-size (size)
-  "Return SIZE rounded up to a multiple of 4."
+  "Return SIZE rounded up to a multiple of 4.
+Every argument on the wire is aligned to 32 bits."
   (logand (+ size 3) -4))
 
 (defsubst erwm--string-size (bytes)
@@ -74,7 +101,8 @@ A nil BYTES is a null string with size 0."
 
 (defun erwm--decode-string (bytes index size)
   "Return the UTF-8 string of SIZE bytes in BYTES at INDEX.
-SIZE counts the final null byte.  Return nil when SIZE is 0."
+SIZE counts the final null byte.  Return nil when SIZE is 0.
+ewc.el decodes strings as UTF-8 too (ewc-to-utf8)."
   (unless (zerop size)
     (decode-coding-string (substring bytes index (+ index size -1)) 'utf-8 t)))
 
@@ -83,7 +111,12 @@ SIZE counts the final null byte.  Return nil when SIZE is 0."
 SIGNATURE is a list of argument types: `int', `uint', `fixed',
 `object', `new-id', the list (new-id INTERFACE), `string' or `array'.
 A null object or string becomes nil.  A `fixed' becomes a float and
-an `array' a unibyte string."
+an `array' a unibyte string.  `erwm--encode-message' does the
+reverse.
+
+ewc.el turns each message into its own bindat spec (ewc--read-arg).
+One loop over the types is as fast as code per message in erwm's
+benchmark, and much shorter."
   (cl-loop
    for type in signature
    collect (pcase type
@@ -137,7 +170,8 @@ An `array' VALUE is a unibyte string."
 (defun erwm--encode-message (object-id opcode signature arguments)
   "Return the Wayland message for request OPCODE on OBJECT-ID.
 SIGNATURE gives the types of ARGUMENTS, as in `erwm--decode-arguments'.
-A nil object or string is sent as null."
+A nil object or string is sent as null.  This does the job of
+ewc--pack in ewc.el, without bindat."
   (unless (= (length signature) (length arguments))
     (error "erwm: Signature %S does not match arguments %S"
            signature arguments))
@@ -159,7 +193,9 @@ A nil object or string is sent as null."
     bytes))
 
 (defun erwm--message-size (bytes index)
-  "Return the size of the message in BYTES that starts at INDEX."
+  "Return the size of the message in BYTES that starts at INDEX.
+A size below the header is an error.  ewc--filter in ewc.el drops
+the buffer in that case; erwm fails loudly instead."
   (let ((size (ash (erwm--read-uint32 bytes (+ index 4)) -16)))
     (when (< size erwm--header-size)
       (error "erwm: Message size %d is below the header size" size))
@@ -169,7 +205,8 @@ A nil object or string is sent as null."
   "Call FUNCTION on each complete message in BYTES.
 FUNCTION gets the object id, the opcode, BYTES and the index of the
 first argument.  Return the bytes of the last message if it is not
-complete yet, else an empty string."
+complete yet, else an empty string.  `erwm--receive' keeps that rest
+until the next chunk, as ewc--filter in ewc.el does."
   (let ((index 0)
         (total (length bytes)))
     (while (and (<= (+ index erwm--header-size) total)
@@ -181,6 +218,238 @@ complete yet, else an empty string."
                (+ index erwm--header-size))
       (cl-incf index (erwm--message-size bytes index)))
     (substring bytes index)))
+
+;;;; Connection
+
+;; A connection is a local socket to the compositor and a table of
+;; the objects on it.  Object ids follow the Wayland book, Creating
+;; Objects: id 1 is the display, the client hands out dense ids from
+;; 2, the server uses ids from #xff000000.  Objects are made and
+;; released as libwayland does with its proxies.  ewc.el's client does
+;; the same job.  erwm differs from it in three ways, each explained
+;; in its function: listeners are explicit (`erwm--add-listener'),
+;; objects made by events are recorded at once
+;; (`erwm--record-server-objects'), and a bad event closes the
+;; connection (`erwm--receive').  The socket is an Emacs network
+;; process: Info node `(elisp)Network Processes', Info node
+;; `(elisp)Filter Functions' and Info node `(elisp)Sentinels'.
+;; Uses: Wayland wire format.
+
+(defconst erwm--last-client-id #xfeffffff
+  "Highest object id a client may hand out.
+WL_SERVER_ID_START in libwayland is the next id.")
+
+(cl-defstruct (erwm--connection (:constructor erwm--connection-create)
+                                (:copier nil))
+  "A connection to a Wayland compositor and the objects on it.
+It plays the part of ewc-client in ewc.el, but an object is only
+its interface: erwm keeps window data in its own tables."
+  (process nil :documentation "The network process of the socket.")
+  (objects (make-hash-table) :documentation "Interface of each object id.")
+  (next-id 2 :documentation "Next client id never used so far.")
+  (free-ids nil :documentation "Client ids the server has released.")
+  (pending "" :documentation "Bytes of an event not complete yet.")
+  (listeners (make-hash-table :test #'equal)
+             :documentation "Function for each (INTERFACE . EVENT)."))
+
+(defun erwm--interface (interface)
+  "Return the protocol table entry of INTERFACE.
+The table is `erwm--protocol-interfaces', written by
+protocol/generate.el from the XML."
+  (or (alist-get interface erwm--protocol-interfaces)
+      (error "erwm: Unknown interface %S" interface)))
+
+(defun erwm--wire-symbol (name)
+  "Return the Lisp symbol for the interface NAME from the wire.
+The same mapping as ewc--node-name in ewc.el and as
+erwm-generate--symbol in protocol/generate.el."
+  (intern (string-replace "_" "-" name)))
+
+(defun erwm--object-interface (connection id)
+  "Return the interface of object ID on CONNECTION."
+  (or (gethash id (erwm--connection-objects connection))
+      (error "erwm: Unknown object %d" id)))
+
+(defun erwm--add-object (connection interface)
+  "Record a new client object of INTERFACE on CONNECTION.
+Return its id.  An id released by `erwm--on-delete-id' is used again
+first, so ids stay dense.  ewc--client-get-id in ewc.el reuses ids in
+the same way."
+  (let ((id (or (pop (erwm--connection-free-ids connection))
+                (prog1 (erwm--connection-next-id connection)
+                  (cl-incf (erwm--connection-next-id connection))))))
+    (when (> id erwm--last-client-id)
+      (error "erwm: No client object ids left"))
+    (puthash id interface (erwm--connection-objects connection))
+    id))
+
+(defun erwm--add-listener (connection interface event function)
+  "Call FUNCTION for each EVENT of INTERFACE on CONNECTION.
+FUNCTION gets CONNECTION, the object id and the event arguments.
+ewc.el finds listeners by their names and checks them all at start
+\(ewc-build-listeners).  erwm takes them one by one and checks
+each at once, so a typo fails where it is written."
+  (unless (cl-find event (plist-get (erwm--interface interface) :events)
+                   :key #'car)
+    (error "erwm: Interface %S has no event %S" interface event))
+  (puthash (cons interface event) function
+           (erwm--connection-listeners connection)))
+
+(defun erwm--full-arguments (connection signature arguments)
+  "Return ARGUMENTS for SIGNATURE with a new object id put in.
+The new object is recorded on CONNECTION.  An untyped `new-id', as in
+`wl_registry.bind', takes its interface from the string two places
+before it: the Wayland book, Wire Format, new_id.
+ewc--on-wl-registry-global in ewc.el builds bind the same way."
+  (let ((full nil))
+    (dolist (type signature)
+      (push (pcase type
+              (`(new-id ,interface) (erwm--add-object connection interface))
+              ('new-id (erwm--add-object connection
+                                         (erwm--wire-symbol (nth 1 full))))
+              (_ (pop arguments)))
+            full))
+    (nreverse full)))
+
+(defun erwm--send (connection id request &rest arguments)
+  "Send REQUEST with ARGUMENTS to object ID on CONNECTION.
+Leave out the id of a new object: erwm picks it and records the
+object.  Return the new object id, or nil when REQUEST makes none.
+This does the job of ewc-request in ewc.el.  Making the new object
+while sending follows create_outgoing_proxy in libwayland."
+  (let* ((interface (erwm--object-interface connection id))
+         (requests (plist-get (erwm--interface interface) :requests))
+         (opcode (or (cl-position request requests :key #'car)
+                     (error "erwm: Interface %S has no request %S"
+                            interface request)))
+         (signature (cdr (aref requests opcode)))
+         (full (erwm--full-arguments connection signature arguments)))
+    (process-send-string (erwm--connection-process connection)
+                         (erwm--encode-message id opcode signature full))
+    (cl-loop for type in signature
+             for value in full
+             when (or (eq type 'new-id) (eq (car-safe type) 'new-id))
+             return value)))
+
+(defun erwm--record-server-objects (connection signature arguments)
+  "Record on CONNECTION each object an event made, per SIGNATURE.
+ARGUMENTS are the decoded event arguments.  libwayland does this in
+create_proxies.  rau adds such objects by hand in its listeners
+\(rau--on-river-window-manager-v1-window in rau-be.el)."
+  (cl-loop for type in signature
+           for value in arguments
+           when (eq (car-safe type) 'new-id)
+           do (puthash value (cadr type)
+                       (erwm--connection-objects connection))))
+
+(defun erwm--dispatch (connection id opcode bytes index)
+  "Handle event OPCODE for object ID, with arguments in BYTES at INDEX.
+Record new objects on CONNECTION, then call the listener if any.
+This does the job of ewc--event in ewc.el."
+  (let* ((interface (erwm--object-interface connection id))
+         (events (plist-get (erwm--interface interface) :events))
+         (event (if (< opcode (length events))
+                    (aref events opcode)
+                  (error "erwm: Interface %S has no event %d"
+                         interface opcode)))
+         (arguments (erwm--decode-arguments bytes index (cdr event)))
+         (listener (gethash (cons interface (car event))
+                            (erwm--connection-listeners connection))))
+    (erwm--record-server-objects connection (cdr event) arguments)
+    (when listener
+      (apply listener connection id arguments))))
+
+(defun erwm--receive (connection chunk)
+  "Dispatch each complete event in CHUNK and keep the rest on CONNECTION.
+Any error closes CONNECTION: after a bad event the byte stream and the
+object table can no longer be trusted.  The error becomes a warning,
+because an error that leaves a process filter makes batch Emacs exit
+and makes interactive Emacs pause (`process-error-pause-time').
+ewc--filter in ewc.el shows dispatch errors with `message' and goes
+on; erwm stops, because the state is no longer known."
+  (condition-case error
+      (setf (erwm--connection-pending connection)
+            (erwm--read-messages
+             (concat (erwm--connection-pending connection) chunk)
+             (lambda (id opcode bytes index)
+               (erwm--dispatch connection id opcode bytes index))))
+    (error (erwm--disconnect connection)
+           (display-warning 'erwm (format "Connection closed: %s"
+                                          (error-message-string error))
+                            :error))))
+
+(defun erwm--filter (process chunk)
+  "Pass CHUNK from PROCESS to its connection.
+The connection is kept in a process property, as ewc.el keeps its
+client (ewc--filter)."
+  (erwm--receive (process-get process 'erwm-connection) chunk))
+
+(defun erwm--sentinel (process event)
+  "Warn once when PROCESS closes, unless erwm closed it.
+EVENT says why it closed.  The sentinel in ewc-connect of ewc.el
+shows every event; erwm stays quiet when `erwm--disconnect' closed
+it."
+  (unless (or (process-live-p process) (process-get process 'erwm-closing))
+    (display-warning 'erwm (format "Compositor connection closed: %s"
+                                   (string-trim event))
+                     :error)))
+
+(defun erwm--disconnect (connection)
+  "Close CONNECTION without the warning of `erwm--sentinel'."
+  (let ((process (erwm--connection-process connection)))
+    (process-put process 'erwm-closing t)
+    (delete-process process)))
+
+(defun erwm--on-display-error (_connection _display object-id code message)
+  "Signal the fatal error the compositor sent.
+OBJECT-ID is the object that caused it, CODE and MESSAGE describe it.
+`erwm--receive' then closes the connection.  The error is fatal
+\(wayland.xml, wl_display.error), as display_handle_error in
+libwayland and ewc--on-wl-display-error in ewc.el treat it."
+  (error "erwm: Compositor error on object %d, code %d: %s"
+         object-id code message))
+
+(defun erwm--on-delete-id (connection _display id)
+  "Forget object ID on CONNECTION and keep the id for reuse.
+`erwm--add-object' takes it again.  As display_handle_delete_id in
+libwayland and ewc--on-wl-display-delete-id in ewc.el."
+  (remhash id (erwm--connection-objects connection))
+  (push id (erwm--connection-free-ids connection)))
+
+(defun erwm--socket-file (display)
+  "Return the socket file of the Wayland DISPLAY name or file.
+The Wayland book, Wire Format: a name lives in XDG_RUNTIME_DIR, an
+absolute file name is used as it is.  connect_to_socket in libwayland
+and ewc-connect in ewc.el follow the same rule."
+  (if (file-name-absolute-p display)
+      display
+    (expand-file-name display
+                      (or (getenv "XDG_RUNTIME_DIR")
+                          (error "erwm: XDG_RUNTIME_DIR is not set")))))
+
+(defun erwm--connect (&optional display)
+  "Connect to the Wayland DISPLAY and return the connection.
+DISPLAY defaults to the value of WAYLAND_DISPLAY.  When that is not
+set, libwayland uses \"wayland-0\" (connect_to_socket) and ewc.el
+uses \"wayland-1\" (ewc-connect).  erwm fails instead, so it
+never talks to a compositor it did not mean, such as the one that
+runs the session around a nested river."
+  (unless (eq (byteorder) ?l)
+    (error "erwm: Only little-endian hosts are supported"))
+  (let* ((display (or display (getenv "WAYLAND_DISPLAY")
+                      (error "erwm: WAYLAND_DISPLAY is not set")))
+         (connection (erwm--connection-create)))
+    (setf (erwm--connection-process connection)
+          (make-network-process :name "erwm" :family 'local
+                                :service (erwm--socket-file display)
+                                :coding 'binary :noquery t
+                                :filter #'erwm--filter
+                                :sentinel #'erwm--sentinel
+                                :plist (list 'erwm-connection connection)))
+    (puthash 1 'wl-display (erwm--connection-objects connection))
+    (erwm--add-listener connection 'wl-display 'error #'erwm--on-display-error)
+    (erwm--add-listener connection 'wl-display 'delete-id #'erwm--on-delete-id)
+    connection))
 
 (provide 'erwm)
 ;;; erwm.el ends here

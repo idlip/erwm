@@ -21,7 +21,9 @@ This test file has loaded erwm already, so a clean state needs a new
 Emacs."
   (with-temp-buffer
     (call-process (expand-file-name invocation-name invocation-directory)
-                  nil t nil "-Q" "--batch" "--eval" (format "%S" form))
+                  nil t nil "-Q" "--batch"
+                  "-L" (file-name-directory erwm-test--source)
+                  "--eval" (format "%S" form))
     (buffer-string)))
 
 (ert-deftest erwm-test-load-binds-no-global-keys ()
@@ -63,14 +65,15 @@ SIGNATURE types the arguments of every message."
          (rest (erwm--read-messages
                 bytes
                 (lambda (id opcode bytes index)
-                  (push (cl-list* id opcode
-                                  (erwm--decode-arguments bytes index signature))
+                  (push (cl-list* id opcode (erwm--decode-arguments
+                                             bytes index signature))
                         messages)))))
     (list (nreverse messages) rest)))
 
 (ert-deftest erwm-test-decode-hand-written-message ()
   "Decoding the hand-written message gives its arguments."
-  (should (equal (erwm-test--decode-all erwm-test--message erwm-test--signature)
+  (should (equal (erwm-test--decode-all erwm-test--message
+                                        erwm-test--signature)
                  '(((7 2 -2 42 9 nil "firefox" nil)) ""))))
 
 (ert-deftest erwm-test-encode-hand-written-message ()
@@ -151,6 +154,161 @@ KIND is :requests or :events."
     (let ((condition (should-error (funcall bad-call))))
       (should (eq (car condition) 'error))
       (should (string-prefix-p "erwm: " (cadr condition))))))
+
+;;; Connection
+
+(defun erwm-test--wait (predicate)
+  "Read process output until PREDICATE returns non-nil.
+Give up with an error after 2 seconds."
+  (with-timeout (2 (error "Timed out waiting for %S" predicate))
+    (while (not (funcall predicate))
+      (accept-process-output nil 0.05))))
+
+(defun erwm-test--with-fake-compositor (body)
+  "Call BODY with a connection to a fake compositor.
+BODY gets the connection and the compositor side of the socket.  The
+compositor side keeps the bytes erwm sends in its property `received'."
+  (let* ((directory (make-temp-file "erwm-test-" t))
+         (socket (expand-file-name "wayland-test" directory))
+         (compositor nil)
+         (server (make-network-process
+                  :name "erwm-test-compositor" :server t :family 'local
+                  :service socket :coding 'binary :noquery t
+                  :log (lambda (_server process _message)
+                         (setq compositor process))
+                  :filter (lambda (process chunk)
+                            (let ((received (process-get process 'received)))
+                              (process-put process 'received
+                                           (concat received chunk)))))))
+    (unwind-protect
+        (let ((connection (erwm--connect socket)))
+          (erwm-test--wait (lambda () compositor))
+          (unwind-protect (funcall body connection compositor)
+            (erwm--disconnect connection)))
+      (when compositor (delete-process compositor))
+      (delete-process server)
+      (delete-directory directory t))))
+
+(defun erwm-test--received (compositor size)
+  "Return the first SIZE bytes erwm sent to COMPOSITOR."
+  (erwm-test--wait (lambda ()
+                     (>= (length (process-get compositor 'received)) size)))
+  (substring (process-get compositor 'received) 0 size))
+
+(ert-deftest erwm-test-send-request-makes-object ()
+  "A request that makes an object picks id 2 and sends the right bytes."
+  (erwm-test--with-fake-compositor
+   (lambda (connection compositor)
+     (should (equal (erwm--send connection 1 'get-registry) 2))
+     (should (eq (erwm--object-interface connection 2) 'wl-registry))
+     (should (equal (erwm-test--received compositor 12)
+                    (unibyte-string 1 0 0 0  1 0 12 0  2 0 0 0))))))
+
+(ert-deftest erwm-test-bind-and-server-made-object ()
+  "Bind takes its interface from a string; an event can make an object."
+  (erwm-test--with-fake-compositor
+   (lambda (connection compositor)
+     (let ((calls nil))
+       (erwm--send connection 1 'get-registry)
+       (should (equal (erwm--send connection 2 'bind
+                                  7 "river_window_manager_v1" 6)
+                      3))
+       (should (equal (substring (erwm-test--received compositor 60) 12)
+                      (concat (unibyte-string 2 0 0 0  0 0 48 0  7 0 0 0
+                                              24 0 0 0)
+                              "river_window_manager_v1"
+                              (unibyte-string 0  6 0 0 0  3 0 0 0))))
+       (erwm--add-listener connection 'river-window-manager-v1 'window
+                           (lambda (_connection id window)
+                             (push (list id window) calls)))
+       (process-send-string compositor (unibyte-string 3 0 0 0  6 0 12 0
+                                                       0 0 0 #xff))
+       (erwm-test--wait (lambda () calls))
+       (should (equal calls '((3 #xff000000))))
+       (should (eq (erwm--object-interface connection #xff000000)
+                   'river-window-v1))))))
+
+(ert-deftest erwm-test-receive-joins-split-event ()
+  "An event cut across two chunks is handled once, when complete."
+  (let ((connection (erwm--connection-create))
+        (calls nil))
+    (puthash 1 'wl-display (erwm--connection-objects connection))
+    (erwm--add-listener connection 'wl-display 'delete-id
+                        (lambda (_connection _id deleted)
+                          (push deleted calls)))
+    (erwm--receive connection (unibyte-string 1 0 0 0  1))
+    (should-not calls)
+    (erwm--receive connection (unibyte-string 0 12 0  9 0 0 0))
+    (should (equal calls '(9)))
+    (should (equal (erwm--connection-pending connection) ""))))
+
+(ert-deftest erwm-test-delete-id-frees-id ()
+  "An id the compositor deletes is forgotten and handed out again."
+  (erwm-test--with-fake-compositor
+   (lambda (connection compositor)
+     (erwm--send connection 1 'get-registry)
+     (should (equal (erwm--send connection 1 'sync) 3))
+     (process-send-string compositor (unibyte-string 1 0 0 0  1 0 12 0
+                                                     3 0 0 0))
+     (erwm-test--wait
+      (lambda () (null (gethash 3 (erwm--connection-objects connection)))))
+     (should (equal (erwm--send connection 1 'sync) 3)))))
+
+(ert-deftest erwm-test-bad-events-close-connection ()
+  "A compositor error or an event for an unknown object closes erwm.
+Each gives one warning that names the cause."
+  (pcase-dolist (`(,event ,cause)
+                 (list (list (unibyte-string 1 0 0 0  0 0 24 0  2 0 0 0
+                                             0 0 0 0  4 0 0 0  ?b ?a ?d 0)
+                             "Compositor error on object 2, code 0: bad")
+                       (list (unibyte-string 99 0 0 0  0 0 8 0)
+                             "Unknown object 99")))
+    (let ((warnings nil))
+      (cl-letf (((symbol-function 'display-warning)
+                 (lambda (_type message level &rest _)
+                   (push (cons level message) warnings))))
+        (erwm-test--with-fake-compositor
+         (lambda (connection compositor)
+           (process-send-string compositor event)
+           (erwm-test--wait
+            (lambda ()
+              (not (process-live-p (erwm--connection-process connection)))))))
+        (accept-process-output nil 0.1))
+      (should (= (length warnings) 1))
+      (should (eq (caar warnings) :error))
+      (should (string-search cause (cdar warnings))))))
+
+(ert-deftest erwm-test-sentinel-warns-only-on-lost-connection ()
+  "Losing the compositor warns once; closing on purpose does not."
+  (let ((warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (&rest arguments) (push arguments warnings))))
+      (erwm-test--with-fake-compositor
+       (lambda (connection compositor)
+         (delete-process compositor)
+         (erwm-test--wait (lambda () warnings))
+         (should-not (process-live-p (erwm--connection-process connection)))))
+      (should (= (length warnings) 1))
+      (setq warnings nil)
+      (erwm-test--with-fake-compositor #'ignore)
+      (accept-process-output nil 0.1)
+      (should-not warnings))))
+
+(ert-deftest erwm-test-connection-checks ()
+  "Unknown events, used-up ids, no runtime directory and big endian fail."
+  (should-error (erwm--add-listener (erwm--connection-create)
+                                    'wl-display 'no-such-event #'ignore))
+  (should-error (erwm--add-object (erwm--connection-create :next-id #xff000000)
+                                  'wl-callback))
+  (let ((process-environment (cons "XDG_RUNTIME_DIR=/run/test"
+                                   process-environment)))
+    (should (equal (erwm--socket-file "wayland-1") "/run/test/wayland-1")))
+  (should (equal (erwm--socket-file "/tmp/socket") "/tmp/socket"))
+  (let ((process-environment (cons "XDG_RUNTIME_DIR" process-environment)))
+    (should-error (erwm--socket-file "wayland-1")))
+  (cl-letf (((symbol-function 'byteorder) (lambda () ?B)))
+    (let ((condition (should-error (erwm--connect "/tmp/unused"))))
+      (should (string-search "little-endian" (cadr condition))))))
 
 (provide 'erwm-test)
 ;;; erwm-test.el ends here
