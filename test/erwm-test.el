@@ -195,11 +195,11 @@ compositor side keeps the bytes erwm sends in its property `received'."
                      (>= (length (process-get compositor 'received)) size)))
   (substring (process-get compositor 'received) 0 size))
 
-(ert-deftest erwm-test-send-request-makes-object ()
-  "A request that makes an object picks id 2 and sends the right bytes."
+(ert-deftest erwm-test-connect-asks-for-registry ()
+  "Connecting sends get_registry, which makes the registry as id 2."
   (erwm-test--with-fake-compositor
    (lambda (connection compositor)
-     (should (equal (erwm--send connection 1 'get-registry) 2))
+     (should (equal (erwm--connection-registry connection) 2))
      (should (eq (erwm--object-interface connection 2) 'wl-registry))
      (should (equal (erwm-test--received compositor 12)
                     (unibyte-string 1 0 0 0  1 0 12 0  2 0 0 0))))))
@@ -209,7 +209,6 @@ compositor side keeps the bytes erwm sends in its property `received'."
   (erwm-test--with-fake-compositor
    (lambda (connection compositor)
      (let ((calls nil))
-       (erwm--send connection 1 'get-registry)
        (should (equal (erwm--send connection 2 'bind
                                   7 "river_window_manager_v1" 6)
                       3))
@@ -246,13 +245,57 @@ compositor side keeps the bytes erwm sends in its property `received'."
   "An id the compositor deletes is forgotten and handed out again."
   (erwm-test--with-fake-compositor
    (lambda (connection compositor)
-     (erwm--send connection 1 'get-registry)
      (should (equal (erwm--send connection 1 'sync) 3))
      (process-send-string compositor (unibyte-string 1 0 0 0  1 0 12 0
                                                      3 0 0 0))
      (erwm-test--wait
       (lambda () (null (gethash 3 (erwm--connection-objects connection)))))
      (should (equal (erwm--send connection 1 'sync) 3)))))
+
+(ert-deftest erwm-test-registry-globals-and-bind ()
+  "Globals are recorded and removed; bind uses the lower version.
+Binding a global the compositor does not offer fails."
+  (erwm-test--with-fake-compositor
+   (lambda (connection compositor)
+     (should-error (erwm--bind connection 'river-window-manager-v1))
+     (process-send-string
+      compositor
+      (concat (erwm--encode-message 2 0 '(uint string uint)
+                                    '(7 "river_window_manager_v1" 9))
+              (erwm--encode-message 2 0 '(uint string uint)
+                                    '(8 "river_xkb_bindings_v1" 1))))
+     (erwm-test--wait
+      (lambda () (gethash 8 (erwm--connection-globals connection))))
+     (should (equal (erwm--bind connection 'river-window-manager-v1) 3))
+     (should (equal (erwm--bind connection 'river-xkb-bindings-v1) 4))
+     (should (equal (substring (erwm-test--received compositor 108) 12)
+                    (concat (erwm--encode-message
+                             2 0 '(uint string uint new-id)
+                             '(7 "river_window_manager_v1" 6 3))
+                            (erwm--encode-message
+                             2 0 '(uint string uint new-id)
+                             '(8 "river_xkb_bindings_v1" 1 4)))))
+     (process-send-string compositor
+                          (erwm--encode-message 2 1 '(uint) '(7)))
+     (erwm-test--wait
+      (lambda () (null (gethash 7 (erwm--connection-globals connection)))))
+     (let ((condition (should-error
+                       (erwm--bind connection 'river-window-manager-v1))))
+       (should (string-search "offers no" (cadr condition)))))))
+
+(ert-deftest erwm-test-sync-calls-function-once ()
+  "The sync function runs on done, and is then forgotten."
+  (erwm-test--with-fake-compositor
+   (lambda (connection compositor)
+     (let ((calls 0))
+       (erwm--sync connection (lambda () (cl-incf calls)))
+       (should (equal (substring (erwm-test--received compositor 24) 12)
+                      (unibyte-string 1 0 0 0  0 0 12 0  3 0 0 0)))
+       (process-send-string compositor
+                            (erwm--encode-message 3 0 '(uint) '(0)))
+       (erwm-test--wait (lambda () (= calls 1)))
+       (should (zerop (hash-table-count
+                       (erwm--connection-callbacks connection))))))))
 
 (ert-deftest erwm-test-bad-events-close-connection ()
   "A compositor error or an event for an unknown object closes erwm.

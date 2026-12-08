@@ -233,7 +233,7 @@ until the next chunk, as ewc--filter in ewc.el does."
 ;; connection (`erwm--receive').  The socket is an Emacs network
 ;; process: Info node `(elisp)Network Processes', Info node
 ;; `(elisp)Filter Functions' and Info node `(elisp)Sentinels'.
-;; Uses: Wayland wire format.
+;; Uses: Wayland wire format.  Used by: Registry.
 
 (defconst erwm--last-client-id #xfeffffff
   "Highest object id a client may hand out.
@@ -250,7 +250,12 @@ its interface: erwm keeps window data in its own tables."
   (free-ids nil :documentation "Client ids the server has released.")
   (pending "" :documentation "Bytes of an event not complete yet.")
   (listeners (make-hash-table :test #'equal)
-             :documentation "Function for each (INTERFACE . EVENT)."))
+             :documentation "Function for each (INTERFACE . EVENT).")
+  (registry nil :documentation "Id of the wl_registry object.")
+  (globals (make-hash-table)
+           :documentation "(INTERFACE . VERSION) of each global, by name.")
+  (callbacks (make-hash-table)
+             :documentation "Function for each wl_callback id."))
 
 (defun erwm--interface (interface)
   "Return the protocol table entry of INTERFACE.
@@ -433,7 +438,8 @@ DISPLAY defaults to the value of WAYLAND_DISPLAY.  When that is not
 set, libwayland uses \"wayland-0\" (connect_to_socket) and ewc.el
 uses \"wayland-1\" (ewc-connect).  erwm fails instead, so it
 never talks to a compositor it did not mean, such as the one that
-runs the session around a nested river."
+runs the session around a nested river.  The connection asks for
+the registry at once, as ewc-start in ewc.el does."
   (unless (eq (byteorder) ?l)
     (error "erwm: Only little-endian hosts are supported"))
   (let* ((display (or display (getenv "WAYLAND_DISPLAY")
@@ -449,7 +455,79 @@ runs the session around a nested river."
     (puthash 1 'wl-display (erwm--connection-objects connection))
     (erwm--add-listener connection 'wl-display 'error #'erwm--on-display-error)
     (erwm--add-listener connection 'wl-display 'delete-id #'erwm--on-delete-id)
+    (erwm--add-listener connection 'wl-registry 'global
+                        #'erwm--on-registry-global)
+    (erwm--add-listener connection 'wl-registry 'global-remove
+                        #'erwm--on-registry-global-remove)
+    (erwm--add-listener connection 'wl-callback 'done
+                        #'erwm--on-callback-done)
+    (setf (erwm--connection-registry connection)
+          (erwm--send connection 1 'get-registry))
     connection))
+
+;;;; Registry
+
+;; Every river object comes from a global.  The compositor lists its
+;; globals in wl_registry.global events, and the client binds the ones
+;; it needs (wayland.xml, wl_registry).  A wl_display.sync sent after
+;; get_registry marks the end of the first list.  ewc.el does the same
+;; in ewc-start, ewc--on-wl-registry-global and ewc-sync.  erwm never
+;; blocks here: a callback runs when the answer comes, so no listener
+;; waits on the compositor.  Uses: Connection.
+
+(defun erwm--on-registry-global (connection _registry name interface
+                                            version)
+  "Record the global NAME of INTERFACE at VERSION on CONNECTION.
+ewc--on-wl-registry-global in ewc.el binds wanted globals right here.
+erwm only records them, so `erwm--bind' can fail loudly when a global
+the caller needs never came."
+  (puthash name (cons (erwm--wire-symbol interface) version)
+           (erwm--connection-globals connection)))
+
+(defun erwm--on-registry-global-remove (connection _registry name)
+  "Forget the global NAME on CONNECTION.
+An object bound to it stays valid until erwm destroys it (wayland.xml,
+wl_registry.global_remove)."
+  (remhash name (erwm--connection-globals connection)))
+
+(defun erwm--bind (connection interface)
+  "Bind the global of INTERFACE on CONNECTION and return the new id.
+Bind at the lower of the compositor's version and the version in
+`erwm--protocol-interfaces', as ewc--on-wl-registry-global in ewc.el
+does.  ewc.el skips a global the compositor does not offer; erwm
+fails, because the caller cannot work without it.  This is for
+globals offered once, such as river_window_manager_v1."
+  (let ((global (or (cl-loop for name being the hash-keys
+                             of (erwm--connection-globals connection)
+                             using (hash-values entry)
+                             when (eq (car entry) interface)
+                             return (cons name (cdr entry)))
+                    (error "erwm: The compositor offers no %S" interface))))
+    (erwm--send connection (erwm--connection-registry connection) 'bind
+                (car global)
+                (string-replace "-" "_" (symbol-name interface))
+                (min (cdr global)
+                     (plist-get (erwm--interface interface) :version)))))
+
+(defun erwm--sync (connection function)
+  "Call FUNCTION when the compositor has handled all requests so far.
+CONNECTION is the connection to wait on.  wl_display.sync is a
+barrier, because the compositor answers in order (wayland.xml).
+ewc-sync in ewc.el keeps FUNCTION on the callback object; erwm keeps
+it on CONNECTION by callback id, for `erwm--on-callback-done'."
+  (puthash (erwm--send connection 1 'sync) function
+           (erwm--connection-callbacks connection)))
+
+(defun erwm--on-callback-done (connection id _data)
+  "Call and forget the function `erwm--sync' kept for callback ID.
+CONNECTION holds the function.  The compositor then deletes the
+callback, because wl_callback.done is a destructor (wayland.xml), and
+`erwm--on-delete-id' frees the id.
+ewc--on-wl-callback-done in ewc.el does the same job."
+  (let ((function (or (gethash id (erwm--connection-callbacks connection))
+                      (error "erwm: No function for callback %d" id))))
+    (remhash id (erwm--connection-callbacks connection))
+    (funcall function)))
 
 (provide 'erwm)
 ;;; erwm.el ends here
