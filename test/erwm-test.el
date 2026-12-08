@@ -103,6 +103,21 @@ SIGNATURE types the arguments of every message."
     (should (equal (erwm-test--decode-all bytes '((new-id wl-callback)))
                    '(((1 0 5)) "")))))
 
+(ert-deftest erwm-test-fixed-and-array ()
+  "A fixed is a signed 24.8 number and an array is padded raw bytes."
+  (let ((bytes (unibyte-string 4 0 0 0  1 0 28 0
+                               #x80 #xfe #xff #xff
+                               5 0 0 0  1 2 3 4 5 0 0 0
+                               #x40 2 0 0))
+        (signature '(fixed array fixed)))
+    (should (equal (erwm--encode-message 4 1 signature
+                                         (list -1.5 (unibyte-string 1 2 3 4 5)
+                                               2.25))
+                   bytes))
+    (should (equal (erwm-test--decode-all bytes signature)
+                   (list (list (list 4 1 -1.5 (unibyte-string 1 2 3 4 5) 2.25))
+                         "")))))
+
 ;;; Protocol table
 
 (defun erwm-test--message (interface kind opcode)
@@ -131,7 +146,7 @@ KIND is :requests or :events."
                              (unibyte-string 1 0 0 0  0 0 4 0) #'ignore))
                  (lambda () (erwm--encode-message 1 0 '(fd) '(3)))
                  (lambda () (erwm--decode-arguments erwm-test--message 8
-                                                    '(fixed)))
+                                                    '(fd)))
                  (lambda () (erwm--encode-message 1 0 '(int uint) '(1)))))
     (let ((condition (should-error (funcall bad-call))))
       (should (eq (car condition) 'error))

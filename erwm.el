@@ -80,13 +80,17 @@ SIZE counts the final null byte.  Return nil when SIZE is 0."
 
 (defun erwm--decode-arguments (bytes index signature)
   "Return the arguments in BYTES that start at INDEX.
-SIGNATURE is a list of argument types: `int', `uint', `object',
-`new-id', the list (new-id INTERFACE) or `string'.  A null object or
-string becomes nil."
+SIGNATURE is a list of argument types: `int', `uint', `fixed',
+`object', `new-id', the list (new-id INTERFACE), `string' or `array'.
+A null object or string becomes nil.  A `fixed' becomes a float and
+an `array' a unibyte string."
   (cl-loop
    for type in signature
    collect (pcase type
              ('int (prog1 (erwm--read-int32 bytes index) (cl-incf index 4)))
+             ('fixed
+              (prog1 (/ (erwm--read-int32 bytes index) 256.0)
+                (cl-incf index 4)))
              ((or 'uint 'new-id `(new-id ,_))
               (prog1 (erwm--read-uint32 bytes index) (cl-incf index 4)))
              ('object
@@ -97,27 +101,37 @@ string becomes nil."
               (let ((size (erwm--read-uint32 bytes index)))
                 (prog1 (erwm--decode-string bytes (+ index 4) size)
                   (cl-incf index (+ 4 (erwm--padded-size size))))))
+             ('array
+              (let ((size (erwm--read-uint32 bytes index)))
+                (prog1 (substring bytes (+ index 4) (+ index 4 size))
+                  (cl-incf index (+ 4 (erwm--padded-size size))))))
              (_ (error "erwm: Unsupported argument type %S" type)))))
 
 (defun erwm--argument-size (type value)
   "Return the wire size of VALUE of argument TYPE.
 A string VALUE must already be UTF-8 bytes."
   (pcase type
-    ((or 'int 'uint 'object 'new-id `(new-id ,_)) 4)
+    ((or 'int 'uint 'fixed 'object 'new-id `(new-id ,_)) 4)
     ('string (+ 4 (erwm--padded-size (erwm--string-size value))))
+    ('array (+ 4 (erwm--padded-size (length value))))
     (_ (error "erwm: Unsupported argument type %S" type))))
 
 (defun erwm--write-argument (bytes index type value)
   "Store VALUE of argument TYPE in BYTES at INDEX.
-Return the index after it.  A string VALUE must already be UTF-8 bytes."
+Return the index after it.  A string VALUE must already be UTF-8 bytes.
+An `array' VALUE is a unibyte string."
   (pcase type
     ((or 'int 'uint 'new-id `(new-id ,_))
      (erwm--write-uint32 bytes index value))
+    ('fixed (erwm--write-uint32 bytes index (round (* value 256))))
     ('object (erwm--write-uint32 bytes index (or value 0)))
     ('string
      (erwm--write-uint32 bytes index (erwm--string-size value))
      (when value
-       (store-substring bytes (+ index 4) value))))
+       (store-substring bytes (+ index 4) value)))
+    ('array
+     (erwm--write-uint32 bytes index (length value))
+     (store-substring bytes (+ index 4) value)))
   (+ index (erwm--argument-size type value)))
 
 (defun erwm--encode-message (object-id opcode signature arguments)
