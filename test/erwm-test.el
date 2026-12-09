@@ -320,7 +320,7 @@ Each gives one warning that names the cause."
   (pcase-dolist (`(,event ,cause)
                  (list (list (unibyte-string 1 0 0 0  0 0 24 0  2 0 0 0
                                              0 0 0 0  4 0 0 0  ?b ?a ?d 0)
-                             "Compositor error on object 2, code 0: bad")
+                             "Compositor error on wl-registry 2, code 0: bad")
                        (list (unibyte-string 99 0 0 0  0 0 8 0)
                              "Unknown object 99")))
     (let ((warnings nil))

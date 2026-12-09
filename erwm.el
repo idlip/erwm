@@ -433,13 +433,16 @@ it."
     (process-put process 'erwm-closing t)
     (delete-process process)))
 
-(defun erwm--on-display-error (_connection _display object-id code message)
+(defun erwm--on-display-error (connection _display object-id code message)
   "Signal the fatal error the compositor sent.
-OBJECT-ID is the object that caused it, CODE and MESSAGE describe it.
-`erwm--receive' then closes the connection.  The error is fatal
-\(wayland.xml, wl_display.error), as display_handle_error in
+OBJECT-ID is the object on CONNECTION that caused it, CODE and MESSAGE
+describe it.  The error names the interface of the object, because
+CODE only has a meaning within that interface; display_handle_error
+in libwayland names it too.  `erwm--receive' then closes the
+connection.  The error is fatal (wayland.xml, wl_display.error), as
 libwayland and ewc--on-wl-display-error in ewc.el treat it."
-  (error "erwm: Compositor error on object %d, code %d: %s"
+  (error "erwm: Compositor error on %s %d, code %d: %s"
+         (gethash object-id (erwm--connection-objects connection) "object")
          object-id code message))
 
 (defun erwm--on-delete-id (connection _display id)
