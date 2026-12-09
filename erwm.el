@@ -42,8 +42,9 @@
 ;; commit f2ecaa61a3a82944ae069de5413104ab7ba2109f.
 ;; URL https://gitlab.freedesktop.org/wayland/wayland/-/blob/f2ecaa61a3a82944ae069de5413104ab7ba2109f/doc/book/src/Protocol.md
 ;;
-;; libwayland: src/wayland-client.c and src/wayland-private.h in the
-;; same Wayland commit.  The C client library most programs use.
+;; libwayland: src/wayland-client.c, src/wayland-util.c and
+;; src/wayland-private.h in the same Wayland commit.  The C library
+;; that most clients use, and river through wlroots.
 ;;
 ;; ewc.el: the Wayland client in Elisp by Michael Bauer (EWX), now
 ;; kept by Thomas Koch in rau, commit 85a78f7.
@@ -277,9 +278,9 @@ erwm-generate--symbol in protocol/generate.el."
 
 (defun erwm--add-object (connection interface)
   "Record a new client object of INTERFACE on CONNECTION.
-Return its id.  An id released by `erwm--on-delete-id' is used again
-first, so ids stay dense.  ewc--client-get-id in ewc.el reuses ids in
-the same way."
+Return its id.  An id given back by `erwm--forget-object' is used
+again first, so ids stay dense.  ewc--client-get-id in ewc.el reuses
+ids in the same way."
   (let ((id (or (pop (erwm--connection-free-ids connection))
                 (prog1 (erwm--connection-next-id connection)
                   (cl-incf (erwm--connection-next-id connection))))))
@@ -287,6 +288,12 @@ the same way."
       (error "erwm: No client object ids left"))
     (puthash id interface (erwm--connection-objects connection))
     id))
+
+(defun erwm--forget-object (connection id)
+  "Forget object ID on CONNECTION and keep the id for reuse.
+`erwm--add-object' takes it again first."
+  (remhash id (erwm--connection-objects connection))
+  (push id (erwm--connection-free-ids connection)))
 
 (defun erwm--add-listener (connection interface event function)
   "Call FUNCTION for each EVENT of INTERFACE on CONNECTION.
@@ -316,25 +323,46 @@ ewc--on-wl-registry-global in ewc.el builds bind the same way."
             full))
     (nreverse full)))
 
+(defsubst erwm--new-id-p (type)
+  "Return non-nil when the argument TYPE makes a new object."
+  (or (eq type 'new-id) (eq (car-safe type) 'new-id)))
+
 (defun erwm--send (connection id request &rest arguments)
   "Send REQUEST with ARGUMENTS to object ID on CONNECTION.
 Leave out the id of a new object: erwm picks it and records the
 object.  Return the new object id, or nil when REQUEST makes none.
-This does the job of ewc-request in ewc.el.  Making the new object
-while sending follows create_outgoing_proxy in libwayland."
+A wrong count of ARGUMENTS signals an error before any id is taken.
+This does the job of ewc-request in ewc.el."
   (let* ((interface (erwm--object-interface connection id))
          (requests (plist-get (erwm--interface interface) :requests))
          (opcode (or (cl-position request requests :key #'car)
                      (error "erwm: Interface %S has no request %S"
                             interface request)))
          (signature (cdr (aref requests opcode)))
-         (full (erwm--full-arguments connection signature arguments)))
-    (process-send-string (erwm--connection-process connection)
-                         (erwm--encode-message id opcode signature full))
-    (cl-loop for type in signature
-             for value in full
-             when (or (eq type 'new-id) (eq (car-safe type) 'new-id))
-             return value)))
+         (count (cl-count-if-not #'erwm--new-id-p signature)))
+    (unless (= (length arguments) count)
+      (error "erwm: Request %S of %S takes %d arguments, not %d"
+             request interface count (length arguments)))
+    (erwm--send-message connection id opcode signature arguments)))
+
+(defun erwm--send-message (connection id opcode signature arguments)
+  "Send request OPCODE with ARGUMENTS of SIGNATURE to object ID.
+Return the id of the object the request makes, or nil.  Making the
+object while sending follows create_outgoing_proxy in libwayland.
+When encoding or sending fails, the new id goes back to CONNECTION:
+the compositor refuses a new id that skips one (wl_map_reserve_new
+in libwayland), so a lost id would end the connection at the next
+new object."
+  (let* ((full (erwm--full-arguments connection signature arguments))
+         (new-id (cl-loop for type in signature
+                          for value in full
+                          when (erwm--new-id-p type) return value)))
+    (condition-case error
+        (process-send-string (erwm--connection-process connection)
+                             (erwm--encode-message id opcode signature full))
+      (error (when new-id (erwm--forget-object connection new-id))
+             (signal (car error) (cdr error))))
+    new-id))
 
 (defun erwm--record-server-objects (connection signature arguments)
   "Record on CONNECTION each object an event made, per SIGNATURE.
@@ -415,11 +443,10 @@ libwayland and ewc--on-wl-display-error in ewc.el treat it."
          object-id code message))
 
 (defun erwm--on-delete-id (connection _display id)
-  "Forget object ID on CONNECTION and keep the id for reuse.
-`erwm--add-object' takes it again.  As display_handle_delete_id in
-libwayland and ewc--on-wl-display-delete-id in ewc.el."
-  (remhash id (erwm--connection-objects connection))
-  (push id (erwm--connection-free-ids connection)))
+  "Forget object ID on CONNECTION, because the compositor released it.
+As display_handle_delete_id in libwayland and
+ewc--on-wl-display-delete-id in ewc.el."
+  (erwm--forget-object connection id))
 
 (defun erwm--socket-file (display)
   "Return the socket file of the Wayland DISPLAY name or file.

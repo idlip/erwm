@@ -252,6 +252,23 @@ compositor side keeps the bytes erwm sends in its property `received'."
       (lambda () (null (gethash 3 (erwm--connection-objects connection)))))
      (should (equal (erwm--send connection 1 'sync) 3)))))
 
+(ert-deftest erwm-test-send-checks-arguments ()
+  "A bad request signals an error and takes no object id.
+The compositor refuses a new id that skips one, so a failed request
+must leave the next id unchanged."
+  (erwm-test--with-fake-compositor
+   (lambda (connection _compositor)
+     (dolist (bad-call
+              (list (lambda () (erwm--send connection 1 'no-such-request))
+                    (lambda () (erwm--send connection 1 'sync 42))
+                    (lambda () (erwm--send connection 2 'bind 7 "wl_seat"))))
+       (should (string-prefix-p "erwm: "
+                                (cadr (should-error (funcall bad-call))))))
+     (should-error (erwm--send connection 2 'bind "seven" "wl_seat" 1))
+     (should (equal (erwm--send connection 1 'sync) 3))
+     (should (= (hash-table-count (erwm--connection-objects connection))
+                3)))))
+
 (ert-deftest erwm-test-registry-globals-and-bind ()
   "Globals are recorded and removed; bind uses the lower version.
 Binding a global the compositor does not offer fails."
