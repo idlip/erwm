@@ -123,7 +123,7 @@ SIGNATURE types the arguments of every message."
 
 ;;; Protocol table
 
-(defun erwm-test--message (interface kind opcode)
+(defun erwm-test--table-message (interface kind opcode)
   "Return message OPCODE of INTERFACE in the table.
 KIND is :requests or :events."
   (aref (plist-get (alist-get interface erwm--protocol-interfaces) kind)
@@ -132,14 +132,14 @@ KIND is :requests or :events."
 (ert-deftest erwm-test-protocol-table-matches-xml ()
   "The table holds versions and signatures as the XML gives them."
   ;; wayland.xml:141-147: bind has a new_id with no interface.
-  (should (equal (erwm-test--message 'wl-registry :requests 0)
+  (should (equal (erwm-test--table-message 'wl-registry :requests 0)
                  '(bind uint string uint new-id)))
   ;; river-window-management-v1.xml:37 and :267, the seventh event.
   (should (equal (plist-get (alist-get 'river-window-manager-v1
                                        erwm--protocol-interfaces)
                             :version)
                  6))
-  (should (equal (erwm-test--message 'river-window-manager-v1 :events 6)
+  (should (equal (erwm-test--table-message 'river-window-manager-v1 :events 6)
                  '(window (new-id river-window-v1)))))
 
 (ert-deftest erwm-test-bad-input-signals-error ()
