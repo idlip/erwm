@@ -315,14 +315,16 @@ Binding a global the compositor does not offer fails."
                        (erwm--connection-callbacks connection))))))))
 
 (ert-deftest erwm-test-bad-events-close-connection ()
-  "A compositor error or an event for an unknown object closes erwm.
+  "A compositor error or an event for an unknown object or opcode closes erwm.
 Each gives one warning that names the cause."
   (pcase-dolist (`(,event ,cause)
                  (list (list (unibyte-string 1 0 0 0  0 0 24 0  2 0 0 0
                                              0 0 0 0  4 0 0 0  ?b ?a ?d 0)
                              "Compositor error on wl-registry 2, code 0: bad")
                        (list (unibyte-string 99 0 0 0  0 0 8 0)
-                             "Unknown object 99")))
+                             "Unknown object 99")
+                       (list (unibyte-string 1 0 0 0  9 0 8 0)
+                             "Interface wl-display has no event 9")))
     (let ((warnings nil))
       (cl-letf (((symbol-function 'display-warning)
                  (lambda (_type message level &rest _)
