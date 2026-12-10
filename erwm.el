@@ -310,7 +310,7 @@ each at once, so a typo fails where it is written."
 (defun erwm--full-arguments (connection signature arguments)
   "Return ARGUMENTS for SIGNATURE with a new object id put in.
 The new object is recorded on CONNECTION.  An untyped `new-id', as in
-`wl_registry.bind', takes its interface from the string two places
+wl_registry.bind, takes its interface from the string two places
 before it: the Wayland book, Wire Format, new_id.
 ewc--on-wl-registry-global in ewc.el builds bind the same way."
   (let ((full nil))

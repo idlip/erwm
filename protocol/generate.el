@@ -39,7 +39,7 @@ erwm--wire-symbol in erwm.el."
 
 (defun erwm-generate--argument-types (argument)
   "Return the list of wire types for the XML node ARGUMENT.
-A `new_id' without an interface is sent as a string, a uint and an id:
+A new_id without an interface is sent as a string, a uint and an id:
 the Wayland book, Wire Format, new_id.  ewc--read-arg in ewc.el
 expands it in the same way."
   (let ((type (dom-attr argument 'type))
