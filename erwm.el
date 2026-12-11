@@ -231,7 +231,8 @@ until the next chunk, as ewc--filter in ewc.el does."
 ;; in its function: listeners are explicit (`erwm--add-listener'),
 ;; objects made by events are recorded at once
 ;; (`erwm--record-server-objects'), and a bad event closes the
-;; connection (`erwm--receive').  The socket is an Emacs network
+;; connection (`erwm--dispatch-chunk'), while an error in a listener
+;; only warns (`erwm--call-listener').  The socket is an Emacs network
 ;; process: Info node `(elisp)Network Processes', Info node
 ;; `(elisp)Filter Functions' and Info node `(elisp)Sentinels'.
 ;; Uses: Wayland wire format.  Used by: Registry.
@@ -390,26 +391,53 @@ This does the job of ewc--event in ewc.el."
                             (erwm--connection-listeners connection))))
     (erwm--record-server-objects connection (cdr event) arguments)
     (when listener
-      (apply listener connection id arguments))))
+      (erwm--call-listener listener interface (car event)
+                           (cl-list* connection id arguments)))))
+
+(defun erwm--call-listener (listener interface event arguments)
+  "Call LISTENER with ARGUMENTS for EVENT of INTERFACE.
+An error in LISTENER becomes a warning, and the connection stays
+open: a bug in a hook or in erwm's own policy must not end the
+session, because river makes every window inert when the window
+manager goes away.  ewc--filter in ewc.el shows every dispatch error
+with `message' and goes on; erwm does that only for listeners."
+  (condition-case error
+      (apply listener arguments)
+    (error (display-warning 'erwm (format "Listener for %s.%s failed: %s"
+                                          interface event
+                                          (error-message-string error))
+                            :error))))
 
 (defun erwm--receive (connection chunk)
   "Dispatch each complete event in CHUNK and keep the rest on CONNECTION.
-Any error closes CONNECTION: after a bad event the byte stream and the
-object table can no longer be trusted.  The error becomes a warning,
-because an error that leaves a process filter makes batch Emacs exit
-and makes interactive Emacs pause (`process-error-pause-time').
-ewc--filter in ewc.el shows dispatch errors with `message' and goes
-on; erwm stops, because the state is no longer known."
-  (condition-case error
-      (setf (erwm--connection-pending connection)
-            (erwm--read-messages
-             (concat (erwm--connection-pending connection) chunk)
-             (lambda (id opcode bytes index)
-               (erwm--dispatch connection id opcode bytes index))))
-    (error (erwm--disconnect connection)
-           (display-warning 'erwm (format "Connection closed: %s"
-                                          (error-message-string error))
-                            :error))))
+Close CONNECTION when `erwm--dispatch-chunk' returns a reason.  The
+reason becomes a warning, because an error that leaves a process
+filter makes batch Emacs exit and makes interactive Emacs pause
+\(`process-error-pause-time')."
+  (let ((reason (erwm--dispatch-chunk connection chunk)))
+    (when reason
+      (erwm--disconnect connection)
+      (display-warning 'erwm (format "Connection closed: %s" reason)
+                       :error))))
+
+(defun erwm--dispatch-chunk (connection chunk)
+  "Dispatch each complete event in CHUNK on CONNECTION.
+Keep an incomplete last event for the next chunk.  Return nil, or the
+reason the connection must close.  An error outside a listener means
+that the byte stream or the object table can no longer be trusted;
+ewc--filter in ewc.el goes on after it, erwm closes.  The
+compositor's own fatal error arrives as a throw to the tag
+erwm--close from `erwm--on-display-error'."
+  (catch 'erwm--close
+    (condition-case error
+        (progn
+          (setf (erwm--connection-pending connection)
+                (erwm--read-messages
+                 (concat (erwm--connection-pending connection) chunk)
+                 (lambda (id opcode bytes index)
+                   (erwm--dispatch connection id opcode bytes index))))
+          nil)
+      (error (error-message-string error)))))
 
 (defun erwm--filter (process chunk)
   "Pass CHUNK from PROCESS to its connection.
@@ -434,16 +462,19 @@ it."
     (delete-process process)))
 
 (defun erwm--on-display-error (connection _display object-id code message)
-  "Signal the fatal error the compositor sent.
-OBJECT-ID is the object on CONNECTION that caused it, CODE and MESSAGE
-describe it.  The error names the interface of the object, because
-CODE only has a meaning within that interface; display_handle_error
-in libwayland names it too.  `erwm--receive' then closes the
-connection.  The error is fatal (wayland.xml, wl_display.error), as
-libwayland and ewc--on-wl-display-error in ewc.el treat it."
-  (error "erwm: Compositor error on %s %d, code %d: %s"
-         (gethash object-id (erwm--connection-objects connection) "object")
-         object-id code message))
+  "Close CONNECTION for the fatal error the compositor sent.
+OBJECT-ID is the object that caused it, CODE and MESSAGE describe it.
+The reason names the interface of the object, because CODE only has a
+meaning within that interface; display_handle_error in libwayland
+names it too.  This throws to the tag erwm--close instead of
+signalling, because `erwm--call-listener' only warns about errors,
+and this error ends the connection (wayland.xml, wl_display.error),
+as in libwayland and ewc--on-wl-display-error in ewc.el."
+  (throw 'erwm--close
+         (format "erwm: Compositor error on %s %d, code %d: %s"
+                 (gethash object-id (erwm--connection-objects connection)
+                          "object")
+                 object-id code message)))
 
 (defun erwm--on-delete-id (connection _display id)
   "Forget object ID on CONNECTION, because the compositor released it.

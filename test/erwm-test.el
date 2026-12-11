@@ -340,6 +340,30 @@ Each gives one warning that names the cause."
       (should (eq (caar warnings) :error))
       (should (string-search cause (cdar warnings))))))
 
+(ert-deftest erwm-test-listener-error-keeps-connection ()
+  "An error in a listener gives a warning, and the connection stays open.
+The next event still reaches its listener."
+  (let ((warnings nil)
+        (calls 0))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type message level &rest _)
+                 (push (cons level message) warnings))))
+      (erwm-test--with-fake-compositor
+       (lambda (connection compositor)
+         (erwm--add-listener connection 'wl-display 'delete-id
+                             (lambda (&rest _)
+                               (cl-incf calls)
+                               (error "Bug in a hook")))
+         (process-send-string compositor
+                              (concat (erwm--encode-message 1 1 '(uint) '(7))
+                                      (erwm--encode-message 1 1 '(uint) '(8))))
+         (erwm-test--wait (lambda () (= calls 2)))
+         (should (process-live-p (erwm--connection-process connection)))
+         (should (= (length warnings) 2))
+         (should (eq (caar warnings) :error))
+         (should (string-search "wl-display.delete-id failed: Bug in a hook"
+                                (cdar warnings))))))))
+
 (ert-deftest erwm-test-sentinel-warns-only-on-lost-connection ()
   "Losing the compositor warns once; closing on purpose does not."
   (let ((warnings nil))
