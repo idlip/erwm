@@ -254,6 +254,7 @@ its interface: erwm keeps window data in its own tables."
   (listeners (make-hash-table :test #'equal)
              :documentation "Function for each (INTERFACE . EVENT).")
   (registry nil :documentation "Id of the wl_registry object.")
+  (manager nil :documentation "Id of the river_window_manager_v1 object.")
   (globals (make-hash-table)
            :documentation "(INTERFACE . VERSION) of each global, by name.")
   (callbacks (make-hash-table)
@@ -532,9 +533,10 @@ the registry at once, as ewc-start in ewc.el does."
 ;; globals in wl_registry.global events, and the client binds the ones
 ;; it needs (wayland.xml, wl_registry).  A wl_display.sync sent after
 ;; get_registry marks the end of the first list.  ewc.el does the same
-;; in ewc-start, ewc--on-wl-registry-global and ewc-sync.  erwm never
-;; blocks here: a callback runs when the answer comes, so no listener
-;; waits on the compositor.  Uses: Connection.
+;; in ewc-start, ewc--on-wl-registry-global and ewc-sync.  The running
+;; session never blocks: a callback runs when the answer comes
+;; (`erwm--sync').  Only start and stop block, with a time limit
+;; (`erwm--roundtrip').  Uses: Connection.  Used by: Window management.
 
 (defun erwm--on-registry-global (connection _registry name interface
                                             version)
@@ -589,6 +591,120 @@ ewc--on-wl-callback-done in ewc.el does the same job."
                       (error "erwm: No function for callback %d" id))))
     (remhash id (erwm--connection-callbacks connection))
     (funcall function)))
+
+(defun erwm--roundtrip (connection seconds)
+  "Block until the compositor has handled every request on CONNECTION.
+Signal an error when SECONDS pass first or the connection closes.
+This is wl_display_roundtrip in libwayland with a time limit.  Use it
+only at start and stop; the running session never blocks, see
+`erwm--sync'.  Naming the process makes `accept-process-output'
+return as soon as data comes: Info node `(elisp)Accepting Output'."
+  (let ((done nil)
+        (process (erwm--connection-process connection))
+        (deadline (+ (float-time) seconds)))
+    (erwm--sync connection (lambda () (setq done t)))
+    (while (not done)
+      (unless (process-live-p process)
+        (error "erwm: The connection closed; see the warning above"))
+      (when (> (float-time) deadline)
+        (error "erwm: The compositor did not answer in %s seconds" seconds))
+      (accept-process-output process 0.05))))
+
+;;;; Window management
+
+;; river's main loop, from the description of river_window_manager_v1
+;; in river-window-management-v1.xml: river sends all new state, then
+;; manage_start; the window manager changes window management state
+;; and answers manage_finish.  river then sends window dimensions and
+;; render_start; the window manager changes rendering state and
+;; answers render_finish.  river 0.5 never times out the window manager
+;; (only app configures have a timer, in river/WindowManager.zig), so
+;; erwm always answers, even when one of its own functions fails.
+;; Start and stop block for a few seconds at most; the loop never
+;; blocks.  Uses: Registry.
+
+(defconst erwm--answer-seconds 5
+  "Seconds erwm waits for river at start and stop before it gives up.")
+
+(defvar erwm--manage-functions nil
+  "Functions to call with the connection in each manage sequence.
+They may change window management state and rendering state.  When
+one fails, erwm still finishes the sequence.")
+
+(defvar erwm--render-functions nil
+  "Functions to call with the connection in each render sequence.
+They may change rendering state only.  When one fails, erwm still
+finishes the sequence.")
+
+(defun erwm--start (&optional display)
+  "Connect to river on DISPLAY and become its window manager.
+DISPLAY is as in `erwm--connect'.  Return the connection.  This blocks
+until river has answered, which is fine at start: a user starts erwm
+once.  On any failure erwm closes the connection again and passes the
+error on, so no half-started session stays behind.  The second
+roundtrip lets river's unavailable event arrive before erwm returns."
+  (let ((connection (erwm--connect display)))
+    (condition-case error
+        (progn
+          (erwm--roundtrip connection erwm--answer-seconds)
+          (erwm--add-manager-listeners connection)
+          (setf (erwm--connection-manager connection)
+                (erwm--bind connection 'river-window-manager-v1))
+          (erwm--roundtrip connection erwm--answer-seconds)
+          connection)
+      (error (erwm--disconnect connection)
+             (signal (car error) (cdr error))))))
+
+(defun erwm--add-manager-listeners (connection)
+  "Listen on CONNECTION to the events that drive river's main loop."
+  (erwm--add-listener connection 'river-window-manager-v1 'unavailable
+                      #'erwm--on-unavailable)
+  (erwm--add-listener connection 'river-window-manager-v1 'manage-start
+                      #'erwm--on-manage-start)
+  (erwm--add-listener connection 'river-window-manager-v1 'render-start
+                      #'erwm--on-render-start))
+
+(defun erwm--stop (connection)
+  "Stop being river's window manager and close CONNECTION.
+Send stop, wait until river has answered, then destroy, as
+river_window_manager_v1.stop asks: river sends finished while it
+handles stop (handleRequest in river/WindowManager.zig), so finished
+has come before the answer.  river then makes every window inert, and
+another window manager can take over."
+  (let ((manager (erwm--connection-manager connection)))
+    (unwind-protect
+        (progn
+          (erwm--send connection manager 'stop)
+          (erwm--roundtrip connection erwm--answer-seconds)
+          (erwm--send connection manager 'destroy))
+      (erwm--disconnect connection))))
+
+(defun erwm--on-manage-start (connection manager)
+  "Call `erwm--manage-functions', then finish the manage sequence.
+MANAGER is the river_window_manager_v1 object on CONNECTION.  erwm
+sends manage_finish even when a function fails, because river would
+wait for it forever; the failure shows as a warning from
+`erwm--call-listener', and the functions after it are skipped for
+this sequence."
+  (unwind-protect
+      (run-hook-with-args 'erwm--manage-functions connection)
+    (erwm--send connection manager 'manage-finish)))
+
+(defun erwm--on-render-start (connection manager)
+  "Call `erwm--render-functions', then finish the render sequence.
+MANAGER is the river_window_manager_v1 object on CONNECTION.  As in
+`erwm--on-manage-start', render_finish goes out even when a function
+fails."
+  (unwind-protect
+      (run-hook-with-args 'erwm--render-functions connection)
+    (erwm--send connection manager 'render-finish)))
+
+(defun erwm--on-unavailable (_connection _manager)
+  "Close the connection, because another window manager is running.
+river then sends unavailable as the first and only event
+\(river_window_manager_v1.unavailable; bind in
+river/WindowManager.zig)."
+  (throw 'erwm--close "erwm: Another window manager is running"))
 
 (provide 'erwm)
 ;;; erwm.el ends here

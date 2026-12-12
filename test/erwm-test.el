@@ -164,10 +164,25 @@ Give up with an error after 2 seconds."
     (while (not (funcall predicate))
       (accept-process-output nil 0.05))))
 
-(defun erwm-test--with-fake-compositor (body)
+(defun erwm-test--with-fake-compositor (body &optional respond)
   "Call BODY with a connection to a fake compositor.
-BODY gets the connection and the compositor side of the socket.  The
-compositor side keeps the bytes erwm sends in its property `received'."
+BODY gets the connection and the compositor side of the socket.
+RESPOND is as in `erwm-test--with-fake-server'."
+  (erwm-test--with-fake-server
+   respond
+   (lambda (socket compositor)
+     (let ((connection (erwm--connect socket)))
+       (erwm-test--wait compositor)
+       (unwind-protect (funcall body connection (funcall compositor))
+         (erwm--disconnect connection))))))
+
+(defun erwm-test--with-fake-server (respond body)
+  "Run a fake compositor and call BODY with its socket file.
+BODY also gets a function that returns the compositor side of the
+newest client connection, once there is one.  That process keeps the
+bytes it receives in its property `received'.  RESPOND, when non-nil,
+is called with that process, the object id, the opcode, the bytes and
+the argument index of each complete request, so it can answer."
   (let* ((directory (make-temp-file "erwm-test-" t))
          (socket (expand-file-name "wayland-test" directory))
          (compositor nil)
@@ -177,17 +192,74 @@ compositor side keeps the bytes erwm sends in its property `received'."
                   :log (lambda (_server process _message)
                          (setq compositor process))
                   :filter (lambda (process chunk)
-                            (let ((received (process-get process 'received)))
-                              (process-put process 'received
-                                           (concat received chunk)))))))
-    (unwind-protect
-        (let ((connection (erwm--connect socket)))
-          (erwm-test--wait (lambda () compositor))
-          (unwind-protect (funcall body connection compositor)
-            (erwm--disconnect connection)))
+                            (erwm-test--compositor-filter process chunk
+                                                          respond)))))
+    (unwind-protect (funcall body socket (lambda () compositor))
       (when compositor (delete-process compositor))
       (delete-process server)
       (delete-directory directory t))))
+
+(defun erwm-test--compositor-filter (process chunk respond)
+  "Keep CHUNK in the `received' property of PROCESS.
+Call RESPOND, when non-nil, on each complete request."
+  (process-put process 'received (concat (process-get process 'received)
+                                         chunk))
+  (when respond
+    (process-put process 'pending
+                 (erwm--read-messages
+                  (concat (process-get process 'pending) chunk)
+                  (lambda (id opcode bytes index)
+                    (funcall respond process id opcode bytes index))))))
+
+(defun erwm-test--send-event (process object interface event &rest arguments)
+  "Send EVENT of INTERFACE with ARGUMENTS for OBJECT from PROCESS.
+The opcode and the argument types come from the protocol table."
+  (let* ((events (plist-get (erwm--interface interface) :events))
+         (opcode (cl-position event events :key #'car)))
+    (process-send-string process
+                         (erwm--encode-message object opcode
+                                               (cdr (aref events opcode))
+                                               arguments))))
+
+(defun erwm-test--requests (compositor)
+  "Return (OBJECT OPCODE) for each request COMPOSITOR has received."
+  (let ((requests nil))
+    (erwm--read-messages (or (process-get compositor 'received) "")
+                         (lambda (id opcode _bytes _index)
+                           (push (list id opcode) requests)))
+    (nreverse requests)))
+
+(defun erwm-test--fake-river (&optional mode)
+  "Return a RESPOND function that answers like river.
+It answers sync, offers river_window_manager_v1, and answers stop with
+finished.  MODE `unavailable' answers bind with unavailable, as river
+does when another window manager runs; MODE `no-manager' offers no
+global at all."
+  (let ((objects (list (cons 1 'wl-display))))
+    (lambda (process id opcode bytes index)
+      (let* ((interface (alist-get id objects))
+             (request (aref (plist-get (erwm--interface interface)
+                                       :requests)
+                            opcode))
+             (arguments (erwm--decode-arguments bytes index (cdr request))))
+        (pcase (car request)
+          ('sync
+           (erwm-test--send-event process (car arguments) 'wl-callback 'done 0)
+           (erwm-test--send-event process 1 'wl-display 'delete-id
+                                  (car arguments)))
+          ('get-registry
+           (push (cons (car arguments) 'wl-registry) objects)
+           (unless (eq mode 'no-manager)
+             (erwm-test--send-event process (car arguments) 'wl-registry
+                                    'global 7 "river_window_manager_v1" 6)))
+          ('bind
+           (push (cons (nth 3 arguments) 'river-window-manager-v1) objects)
+           (when (eq mode 'unavailable)
+             (erwm-test--send-event process (nth 3 arguments)
+                                    'river-window-manager-v1 'unavailable)))
+          ('stop
+           (erwm-test--send-event process id 'river-window-manager-v1
+                                  'finished)))))))
 
 (defun erwm-test--received (compositor size)
   "Return the first SIZE bytes erwm sent to COMPOSITOR."
@@ -395,6 +467,82 @@ The next event still reaches its listener."
   (cl-letf (((symbol-function 'byteorder) (lambda () ?B)))
     (let ((condition (should-error (erwm--connect "/tmp/unused"))))
       (should (string-search "little-endian" (cadr condition))))))
+
+;;; Window management
+
+(ert-deftest erwm-test-start-and-stop ()
+  "Start binds the window manager; stop sends stop, then destroy."
+  (erwm-test--with-fake-server
+   (erwm-test--fake-river)
+   (lambda (socket compositor)
+     (let* ((connection (erwm--start socket))
+            (manager (erwm--connection-manager connection)))
+       (should (eq (erwm--object-interface connection manager)
+                   'river-window-manager-v1))
+       (erwm--stop connection)
+       (should-not (process-live-p (erwm--connection-process connection)))
+       (erwm-test--wait (lambda ()
+                          (member (list manager 1)
+                                  (erwm-test--requests (funcall compositor)))))
+       (should (equal (erwm-test--requests (funcall compositor))
+                      (list '(1 1) '(1 0) '(2 0) '(1 0)
+                            (list manager 0) '(1 0) (list manager 1))))))))
+
+(ert-deftest erwm-test-start-fails-cleanly ()
+  "A failed start signals an error and leaves no connection behind.
+It fails when river offers no window manager global, and when another
+window manager runs."
+  (pcase-dolist (`(,mode ,error-text ,warning-text)
+                 '((no-manager "offers no river-window-manager-v1" nil)
+                   (unavailable "connection closed"
+                                "Another window manager is running")))
+    (let ((warnings nil))
+      (cl-letf (((symbol-function 'display-warning)
+                 (lambda (_type message &rest _) (push message warnings))))
+        (erwm-test--with-fake-server
+         (erwm-test--fake-river mode)
+         (lambda (socket _compositor)
+           (should (string-search error-text
+                                  (cadr (should-error (erwm--start socket)))))
+           (should-not (get-process "erwm")))))
+      (if warning-text
+          (should (and (= (length warnings) 1)
+                       (string-search warning-text (car warnings))))
+        (should-not warnings)))))
+
+(ert-deftest erwm-test-sequences-always-finish ()
+  "Manage and render sequences finish even when an erwm function fails.
+Each failure gives a warning."
+  (let ((warnings nil)
+        (erwm--manage-functions (list (lambda (_) (error "Bug in manage"))))
+        (erwm--render-functions (list (lambda (_) (error "Bug in render")))))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings))))
+      (erwm-test--with-fake-compositor
+       (lambda (connection compositor)
+         (let ((manager (erwm--send connection 2 'bind
+                                    7 "river_window_manager_v1" 6)))
+           (erwm--add-manager-listeners connection)
+           (erwm-test--send-event compositor manager
+                                  'river-window-manager-v1 'manage-start)
+           (erwm-test--send-event compositor manager
+                                  'river-window-manager-v1 'render-start)
+           (erwm-test--wait (lambda ()
+                              (member (list manager 4)
+                                      (erwm-test--requests compositor))))
+           (should (member (list manager 2) (erwm-test--requests compositor)))
+           (should (= (length warnings) 2))
+           (should (string-search "Bug in manage" (cadr warnings)))
+           (should (string-search "Bug in render" (car warnings)))))))))
+
+(ert-deftest erwm-test-roundtrip-has-time-limit ()
+  "A roundtrip without an answer signals an error after its time limit."
+  (erwm-test--with-fake-compositor
+   (lambda (connection _compositor)
+     (with-timeout (3 (error "The roundtrip did not stop"))
+       (should (string-search "did not answer"
+                              (cadr (should-error
+                                     (erwm--roundtrip connection 0.2)))))))))
 
 (provide 'erwm-test)
 ;;; erwm-test.el ends here
