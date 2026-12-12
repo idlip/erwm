@@ -42,9 +42,10 @@
 ;; commit f2ecaa61a3a82944ae069de5413104ab7ba2109f.
 ;; URL https://gitlab.freedesktop.org/wayland/wayland/-/blob/f2ecaa61a3a82944ae069de5413104ab7ba2109f/doc/book/src/Protocol.md
 ;;
-;; libwayland: src/wayland-client.c, src/wayland-util.c and
-;; src/wayland-private.h in the same Wayland commit.  The C library
-;; that most clients use, and river through wlroots.
+;; libwayland: src/wayland-client.c, src/wayland-server.c,
+;; src/wayland-util.c and src/wayland-private.h in the same Wayland
+;; commit.  The C library that most clients use, and river through
+;; wlroots.
 ;;
 ;; ewc.el: the Wayland client in Elisp by Michael Bauer (EWX), now
 ;; kept by Thomas Koch in rau, commit 85a78f7.
@@ -292,10 +293,13 @@ ids in the same way."
     id))
 
 (defun erwm--forget-object (connection id)
-  "Forget object ID on CONNECTION and keep the id for reuse.
-`erwm--add-object' takes it again first."
+  "Forget object ID on CONNECTION, and keep a client id for reuse.
+`erwm--add-object' takes such an id again first.  A server id is the
+compositor's to reuse: libwayland's server frees it without a
+delete_id (remove_and_destroy_resource in src/wayland-server.c)."
   (remhash id (erwm--connection-objects connection))
-  (push id (erwm--connection-free-ids connection)))
+  (when (<= id erwm--last-client-id)
+    (push id (erwm--connection-free-ids connection))))
 
 (defun erwm--add-listener (connection interface event function)
   "Call FUNCTION for each EVENT of INTERFACE on CONNECTION.
@@ -656,13 +660,20 @@ roundtrip lets river's unavailable event arrive before erwm returns."
              (signal (car error) (cdr error))))))
 
 (defun erwm--add-manager-listeners (connection)
-  "Listen on CONNECTION to the events that drive river's main loop."
+  "Listen on CONNECTION to the events that drive river's main loop.
+Also destroy each window, output and seat that river is done with."
   (erwm--add-listener connection 'river-window-manager-v1 'unavailable
                       #'erwm--on-unavailable)
   (erwm--add-listener connection 'river-window-manager-v1 'manage-start
                       #'erwm--on-manage-start)
   (erwm--add-listener connection 'river-window-manager-v1 'render-start
-                      #'erwm--on-render-start))
+                      #'erwm--on-render-start)
+  (erwm--add-listener connection 'river-window-v1 'closed
+                      #'erwm--destroy-object)
+  (erwm--add-listener connection 'river-output-v1 'removed
+                      #'erwm--destroy-object)
+  (erwm--add-listener connection 'river-seat-v1 'removed
+                      #'erwm--destroy-object))
 
 (defun erwm--stop (connection)
   "Stop being river's window manager and close CONNECTION.
@@ -698,6 +709,15 @@ fails."
   (unwind-protect
       (run-hook-with-args 'erwm--render-functions connection)
     (erwm--send connection manager 'render-finish)))
+
+(defun erwm--destroy-object (connection id)
+  "Destroy the river object ID on CONNECTION and forget it.
+After closed or removed, river sends no more events for the object
+and asks for this destroy to free its resources
+\(river_window_v1.closed, river_output_v1.removed and
+river_seat_v1.removed)."
+  (erwm--send connection id 'destroy)
+  (erwm--forget-object connection id))
 
 (defun erwm--on-unavailable (_connection _manager)
   "Close the connection, because another window manager is running.

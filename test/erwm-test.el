@@ -535,6 +535,35 @@ Each failure gives a warning."
            (should (string-search "Bug in manage" (cadr warnings)))
            (should (string-search "Bug in render" (car warnings)))))))))
 
+(defun erwm-test--opcode (interface request)
+  "Return the opcode of REQUEST of INTERFACE in the protocol table."
+  (cl-position request (plist-get (erwm--interface interface) :requests)
+               :key #'car))
+
+(ert-deftest erwm-test-destroy-what-river-is-done-with ()
+  "erwm destroys a closed window and a removed output and seat.
+Their ids are river's to reuse, so erwm forgets them and does not keep
+them as free client ids."
+  (erwm-test--with-fake-compositor
+   (lambda (connection compositor)
+     (let ((manager (erwm--send connection 2 'bind
+                                7 "river_window_manager_v1" 6))
+           (objects '((#xff000001 window river-window-v1 closed)
+                      (#xff000002 output river-output-v1 removed)
+                      (#xff000003 seat river-seat-v1 removed))))
+       (erwm--add-manager-listeners connection)
+       (pcase-dolist (`(,id ,announce ,interface ,event) objects)
+         (erwm-test--send-event compositor manager 'river-window-manager-v1
+                                announce id)
+         (erwm-test--send-event compositor id interface event))
+       (pcase-dolist (`(,id ,_ ,interface ,_) objects)
+         (let ((destroy (list id (erwm-test--opcode interface 'destroy))))
+           (erwm-test--wait (lambda ()
+                              (member destroy
+                                      (erwm-test--requests compositor)))))
+         (should-not (gethash id (erwm--connection-objects connection))))
+       (should-not (erwm--connection-free-ids connection))))))
+
 (ert-deftest erwm-test-roundtrip-has-time-limit ()
   "A roundtrip without an answer signals an error after its time limit."
   (erwm-test--with-fake-compositor
