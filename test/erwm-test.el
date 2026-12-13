@@ -520,9 +520,7 @@ Each failure gives a warning."
                (lambda (_type message &rest _) (push message warnings))))
       (erwm-test--with-fake-compositor
        (lambda (connection compositor)
-         (let ((manager (erwm--send connection 2 'bind
-                                    7 "river_window_manager_v1" 6)))
-           (erwm--add-manager-listeners connection)
+         (let ((manager (erwm-test--manager connection)))
            (erwm-test--send-event compositor manager
                                   'river-window-manager-v1 'manage-start)
            (erwm-test--send-event compositor manager
@@ -535,6 +533,16 @@ Each failure gives a warning."
            (should (string-search "Bug in manage" (cadr warnings)))
            (should (string-search "Bug in render" (car warnings)))))))))
 
+(defun erwm-test--manager (connection)
+  "Bind a window manager on CONNECTION and listen as `erwm--start' does.
+Return the manager's id."
+  (let ((manager (erwm--send connection 2 'bind
+                             7 "river_window_manager_v1" 6)))
+    (setf (erwm--connection-manager connection) manager)
+    (erwm--add-manager-listeners connection)
+    (erwm--add-app-listeners connection)
+    manager))
+
 (defun erwm-test--opcode (interface request)
   "Return the opcode of REQUEST of INTERFACE in the protocol table."
   (cl-position request (plist-get (erwm--interface interface) :requests)
@@ -546,12 +554,10 @@ Their ids are river's to reuse, so erwm forgets them and does not keep
 them as free client ids."
   (erwm-test--with-fake-compositor
    (lambda (connection compositor)
-     (let ((manager (erwm--send connection 2 'bind
-                                7 "river_window_manager_v1" 6))
+     (let ((manager (erwm-test--manager connection))
            (objects '((#xff000001 window river-window-v1 closed)
                       (#xff000002 output river-output-v1 removed)
                       (#xff000003 seat river-seat-v1 removed))))
-       (erwm--add-manager-listeners connection)
        (pcase-dolist (`(,id ,announce ,interface ,event) objects)
          (erwm-test--send-event compositor manager 'river-window-manager-v1
                                 announce id)
@@ -572,6 +578,120 @@ them as free client ids."
        (should (string-search "did not answer"
                               (cadr (should-error
                                      (erwm--roundtrip connection 0.2)))))))))
+
+;;; App buffers
+
+(defun erwm-test--announce-window (compositor manager id app-id title
+                                              &optional pid)
+  "Announce window ID of the app APP-ID with TITLE from COMPOSITOR.
+PID defaults to 1, which is never this Emacs.  Then start a manage
+sequence on MANAGER, as river does once all new state is sent."
+  (erwm-test--send-event compositor manager 'river-window-manager-v1
+                         'window id)
+  (erwm-test--send-event compositor id 'river-window-v1 'unreliable-pid
+                         (or pid 1))
+  (erwm-test--send-event compositor id 'river-window-v1 'app-id app-id)
+  (erwm-test--send-event compositor id 'river-window-v1 'title title)
+  (erwm-test--send-event compositor manager 'river-window-manager-v1
+                         'manage-start))
+
+(defun erwm-test--app-buffers ()
+  "Return the live buffers in `erwm-app-mode'."
+  (cl-remove-if-not (lambda (buffer)
+                      (eq (buffer-local-value 'major-mode buffer)
+                          'erwm-app-mode))
+                    (buffer-list)))
+
+(defun erwm-test--kill-app-buffers ()
+  "Kill every app buffer without asking any app to close."
+  (dolist (buffer (erwm-test--app-buffers))
+    (with-current-buffer buffer
+      (setq erwm--app nil))
+    (kill-buffer buffer)))
+
+(ert-deftest erwm-test-new-app-gets-buffer ()
+  "A new app gets a buffer named after it, shown with `display-buffer'.
+A `display-buffer-alist' rule for (category . erwm-app) decides where."
+  (let* ((shown nil)
+         (display-buffer-alist
+          `(((category . erwm-app)
+             ,(lambda (buffer alist)
+                (push buffer shown)
+                (display-buffer-same-window buffer alist))))))
+    (unwind-protect
+        (erwm-test--with-fake-compositor
+         (lambda (connection compositor)
+           (erwm-test--announce-window compositor
+                                       (erwm-test--manager connection)
+                                       #xff000001 "foot" "~/projects")
+           (erwm-test--wait (lambda () shown))
+           (should (equal (buffer-name (car shown)) "~/projects - foot"))
+           (should (eq (buffer-local-value 'major-mode (car shown))
+                       'erwm-app-mode))
+           (should (eq (window-buffer (selected-window)) (car shown)))))
+      (erwm-test--kill-app-buffers))))
+
+(ert-deftest erwm-test-title-renames-buffer ()
+  "A new title renames the app's buffer."
+  (unwind-protect
+      (erwm-test--with-fake-compositor
+       (lambda (connection compositor)
+         (erwm-test--announce-window compositor
+                                     (erwm-test--manager connection)
+                                     #xff000001 "foot" "one")
+         (erwm-test--wait (lambda () (get-buffer "one - foot")))
+         (erwm-test--send-event compositor #xff000001 'river-window-v1
+                                'title "two")
+         (erwm-test--wait (lambda () (get-buffer "two - foot")))
+         (should-not (get-buffer "one - foot"))))
+    (erwm-test--kill-app-buffers)))
+
+(ert-deftest erwm-test-own-frame-gets-no-buffer ()
+  "A window with the pid of this Emacs is one of its frames: no buffer."
+  (unwind-protect
+      (erwm-test--with-fake-compositor
+       (lambda (connection compositor)
+         (let ((manager (erwm-test--manager connection))
+               (finish nil))
+           (setq finish (list manager (erwm-test--opcode
+                                       'river-window-manager-v1
+                                       'manage-finish)))
+           (erwm-test--announce-window compositor manager #xff000001
+                                       "Emacs" "frame" (emacs-pid))
+           (erwm-test--wait (lambda ()
+                              (member finish
+                                      (erwm-test--requests compositor))))
+           (should-not (erwm-test--app-buffers))
+           (should (erwm--find-window connection #xff000001)))))
+    (erwm-test--kill-app-buffers)))
+
+(ert-deftest erwm-test-kill-buffer-closes-app ()
+  "Killing an app's buffer asks the app to close in the next manage sequence.
+The buffer stays until river says the window has closed."
+  (unwind-protect
+      (erwm-test--with-fake-compositor
+       (lambda (connection compositor)
+         (let* ((manager (erwm-test--manager connection))
+                (id #xff000001)
+                (close (list id (erwm-test--opcode 'river-window-v1 'close)))
+                (dirty (list manager (erwm-test--opcode
+                                      'river-window-manager-v1
+                                      'manage-dirty))))
+           (erwm-test--announce-window compositor manager id "foot" "shell")
+           (erwm-test--wait (lambda () (get-buffer "shell - foot")))
+           (should-not (kill-buffer "shell - foot"))
+           (should (get-buffer "shell - foot"))
+           (erwm-test--wait (lambda ()
+                              (member dirty (erwm-test--requests compositor))))
+           (should-not (member close (erwm-test--requests compositor)))
+           (erwm-test--send-event compositor manager 'river-window-manager-v1
+                                  'manage-start)
+           (erwm-test--wait (lambda ()
+                              (member close (erwm-test--requests compositor))))
+           (erwm-test--send-event compositor id 'river-window-v1 'closed)
+           (erwm-test--wait (lambda () (not (get-buffer "shell - foot"))))
+           (should-not (erwm--find-window connection id)))))
+    (erwm-test--kill-app-buffers)))
 
 (provide 'erwm-test)
 ;;; erwm-test.el ends here

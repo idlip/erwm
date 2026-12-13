@@ -256,6 +256,8 @@ its interface: erwm keeps window data in its own tables."
              :documentation "Function for each (INTERFACE . EVENT).")
   (registry nil :documentation "Id of the wl_registry object.")
   (manager nil :documentation "Id of the river_window_manager_v1 object.")
+  (windows (make-hash-table)
+           :documentation "The `erwm--window' of each river window, by id.")
   (globals (make-hash-table)
            :documentation "(INTERFACE . VERSION) of each global, by name.")
   (callbacks (make-hash-table)
@@ -630,7 +632,7 @@ return as soon as data comes: Info node `(elisp)Accepting Output'."
 (defconst erwm--answer-seconds 5
   "Seconds erwm waits for river at start and stop before it gives up.")
 
-(defvar erwm--manage-functions nil
+(defvar erwm--manage-functions (list #'erwm--manage-apps)
   "Functions to call with the connection in each manage sequence.
 They may change window management state and rendering state.  When
 one fails, erwm still finishes the sequence.")
@@ -652,6 +654,7 @@ roundtrip lets river's unavailable event arrive before erwm returns."
         (progn
           (erwm--roundtrip connection erwm--answer-seconds)
           (erwm--add-manager-listeners connection)
+          (erwm--add-app-listeners connection)
           (setf (erwm--connection-manager connection)
                 (erwm--bind connection 'river-window-manager-v1))
           (erwm--roundtrip connection erwm--answer-seconds)
@@ -661,15 +664,14 @@ roundtrip lets river's unavailable event arrive before erwm returns."
 
 (defun erwm--add-manager-listeners (connection)
   "Listen on CONNECTION to the events that drive river's main loop.
-Also destroy each window, output and seat that river is done with."
+Also destroy each output and seat that river is done with; windows
+are left to `erwm--add-app-listeners'."
   (erwm--add-listener connection 'river-window-manager-v1 'unavailable
                       #'erwm--on-unavailable)
   (erwm--add-listener connection 'river-window-manager-v1 'manage-start
                       #'erwm--on-manage-start)
   (erwm--add-listener connection 'river-window-manager-v1 'render-start
                       #'erwm--on-render-start)
-  (erwm--add-listener connection 'river-window-v1 'closed
-                      #'erwm--destroy-object)
   (erwm--add-listener connection 'river-output-v1 'removed
                       #'erwm--destroy-object)
   (erwm--add-listener connection 'river-seat-v1 'removed
@@ -725,6 +727,158 @@ river then sends unavailable as the first and only event
 \(river_window_manager_v1.unavailable; bind in
 river/WindowManager.zig)."
   (throw 'erwm--close "erwm: Another window manager is running"))
+
+;;;; App buffers
+
+;; erwm keeps a record for each river window, and each app window gets
+;; a buffer in `erwm-app-mode'.  river announces a window, its app_id,
+;; title and pid before the next manage_start, so erwm makes the
+;; buffer in that manage sequence and shows it with `display-buffer'.
+;; That way `display-buffer-alist' decides where an app goes, and the
+;; Emacs chain of display rules stays whole.  rau and reka make their
+;; buffers the same way (rau-be.el, reka.el), EXWM too
+;; (exwm-manage.el).  The windows of this Emacs's own frames get no
+;; buffer.  Uses: Window management.
+
+(cl-defstruct (erwm--window (:constructor erwm--window-create)
+                            (:copier nil))
+  "A river window and the facts erwm keeps about it.
+The record owns these facts; the buffer of an app links back to it."
+  (connection nil :documentation "The connection the window is on.")
+  (id nil :documentation "Id of the river_window_v1 object.")
+  (app-id nil :documentation "The app_id the app gave, or nil.")
+  (title nil :documentation "The title the app gave, or nil.")
+  (pid nil :documentation "The unreliable_pid river sent, or nil.")
+  (buffer nil :documentation "The app's buffer, once erwm made it.")
+  (close-requested nil
+                   :documentation "Non-nil when a close waits to be sent."))
+
+(defvar-local erwm--app nil
+  "The `erwm--window' record of the app this buffer shows.")
+
+(define-derived-mode erwm-app-mode special-mode "App"
+  "Major mode for the buffer of an app window.
+Killing the buffer asks the app to close, and the buffer goes away
+once the app has closed.  rau-mode in rau and exwm-mode in EXWM play
+the same part."
+  (add-hook 'kill-buffer-query-functions #'erwm--kill-buffer-query nil t))
+
+(defun erwm--add-app-listeners (connection)
+  "Listen on CONNECTION to new windows and to what apps say about them."
+  (erwm--add-listener connection 'river-window-manager-v1 'window
+                      #'erwm--on-window)
+  (erwm--add-listener connection 'river-window-v1 'app-id
+                      #'erwm--on-window-app-id)
+  (erwm--add-listener connection 'river-window-v1 'title
+                      #'erwm--on-window-title)
+  (erwm--add-listener connection 'river-window-v1 'unreliable-pid
+                      #'erwm--on-window-pid)
+  (erwm--add-listener connection 'river-window-v1 'closed
+                      #'erwm--on-window-closed))
+
+(defun erwm--manage-apps (connection)
+  "Give each new app on CONNECTION a buffer, and send requested closes.
+This runs in a manage sequence, the only time river takes window
+management requests such as close (river_window_v1.close)."
+  (maphash (lambda (_id window)
+             (when (erwm--window-close-requested window)
+               (setf (erwm--window-close-requested window) nil)
+               (erwm--send connection (erwm--window-id window) 'close))
+             (unless (or (erwm--window-buffer window)
+                         (erwm--own-frame-p window))
+               (erwm--show-new-app window)))
+           (erwm--connection-windows connection)))
+
+(defun erwm--show-new-app (window)
+  "Make the buffer of the app WINDOW and show it with `display-buffer'.
+By default it takes the selected window, as a new app does in EXWM.
+A `display-buffer-alist' rule wins over that: match (category .
+erwm-app) for a new app, or (derived-mode . erwm-app-mode) for any
+app buffer.  rau also shows its new buffers with `display-buffer'."
+  (let ((buffer (generate-new-buffer (erwm--app-buffer-name window))))
+    (with-current-buffer buffer
+      (erwm-app-mode)
+      (setq erwm--app window))
+    (setf (erwm--window-buffer window) buffer)
+    (display-buffer buffer '((display-buffer-same-window)
+                             (category . erwm-app)))))
+
+(defun erwm--own-frame-p (window)
+  "Return non-nil when WINDOW is a frame of this Emacs.
+river does not say which client a window belongs to, so erwm compares
+the pid river sends with its own, as reka does (src/lib.rs)."
+  (eql (erwm--window-pid window) (emacs-pid)))
+
+(defun erwm--app-buffer-name (window)
+  "Return the buffer name for the app WINDOW: \"TITLE - APP_ID\".
+The title is cut to 40 characters, as in rau and reka."
+  (let ((title (erwm--window-title window))
+        (app-id (erwm--window-app-id window)))
+    (if (and title app-id)
+        (format "%s - %s" (truncate-string-to-width title 40) app-id)
+      (or title app-id "app"))))
+
+(defun erwm--rename-app-buffer (window)
+  "Rename the buffer of the app WINDOW after its title and app_id."
+  (when-let* ((buffer (erwm--window-buffer window)))
+    (with-current-buffer buffer
+      (rename-buffer (erwm--app-buffer-name window) t))))
+
+(defun erwm--find-window (connection id)
+  "Return the `erwm--window' record of the river window ID on CONNECTION."
+  (gethash id (erwm--connection-windows connection)))
+
+(defun erwm--on-window (connection _manager id)
+  "Keep a record of the new river window ID on CONNECTION."
+  (puthash id (erwm--window-create :connection connection :id id)
+           (erwm--connection-windows connection)))
+
+(defun erwm--on-window-app-id (connection id app-id)
+  "Store APP-ID for the river window ID on CONNECTION."
+  (let ((window (erwm--find-window connection id)))
+    (setf (erwm--window-app-id window) app-id)
+    (erwm--rename-app-buffer window)))
+
+(defun erwm--on-window-title (connection id title)
+  "Store TITLE for the river window ID on CONNECTION."
+  (let ((window (erwm--find-window connection id)))
+    (setf (erwm--window-title window) title)
+    (erwm--rename-app-buffer window)))
+
+(defun erwm--on-window-pid (connection id pid)
+  "Store PID for the river window ID on CONNECTION."
+  (setf (erwm--window-pid (erwm--find-window connection id)) pid))
+
+(defun erwm--on-window-closed (connection id)
+  "Forget the river window ID on CONNECTION, kill its buffer, destroy it."
+  (let ((buffer (erwm--window-buffer (erwm--find-window connection id))))
+    (remhash id (erwm--connection-windows connection))
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (setq erwm--app nil))
+      (kill-buffer buffer))
+    (erwm--destroy-object connection id)))
+
+(defun erwm--kill-buffer-query ()
+  "Ask the app to close instead of killing its buffer now.
+Return nil to keep the buffer while the app runs; river's closed event
+kills it later.  rau and EXWM keep the buffer the same way."
+  (if (and erwm--app
+           (process-live-p (erwm--connection-process
+                            (erwm--window-connection erwm--app))))
+      (progn (erwm--request-close erwm--app)
+             (message "erwm: Asked the app to close")
+             nil)
+    t))
+
+(defun erwm--request-close (window)
+  "Ask the app of WINDOW to close in the next manage sequence.
+close is window management state, which river takes only in a manage
+sequence, so erwm asks for one with manage_dirty."
+  (let ((connection (erwm--window-connection window)))
+    (setf (erwm--window-close-requested window) t)
+    (erwm--send connection (erwm--connection-manager connection)
+                'manage-dirty)))
 
 (provide 'erwm)
 ;;; erwm.el ends here
