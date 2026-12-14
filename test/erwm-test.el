@@ -541,6 +541,7 @@ Return the manager's id."
     (setf (erwm--connection-manager connection) manager)
     (erwm--add-manager-listeners connection)
     (erwm--add-app-listeners connection)
+    (erwm--add-output-listeners connection)
     manager))
 
 (defun erwm-test--opcode (interface request)
@@ -692,6 +693,115 @@ The buffer stays until river says the window has closed."
            (erwm-test--wait (lambda () (not (get-buffer "shell - foot"))))
            (should-not (erwm--find-window connection id)))))
     (erwm-test--kill-app-buffers)))
+
+;;; Outputs and frames
+
+(defun erwm-test--request-arguments (compositor id interface request)
+  "Return the arguments of each REQUEST of INTERFACE on object ID.
+They come from what COMPOSITOR has received, oldest first."
+  (let* ((requests (plist-get (erwm--interface interface) :requests))
+         (opcode (cl-position request requests :key #'car))
+         (signature (cdr (aref requests opcode)))
+         (found nil))
+    (erwm--read-messages (or (process-get compositor 'received) "")
+                         (lambda (object number bytes index)
+                           (when (and (= object id) (= number opcode))
+                             (push (erwm--decode-arguments bytes index
+                                                           signature)
+                                   found))))
+    (nreverse found)))
+
+(defun erwm-test--announce-frame (connection compositor manager id)
+  "Announce window ID as the selected frame of this Emacs, from COMPOSITOR.
+erwm gives the frame a title token on CONNECTION first, and the window
+shows it, as river would.  Return the token."
+  (erwm--tag-frames connection (list (selected-frame)))
+  (let ((token (frame-parameter (selected-frame) 'title)))
+    (erwm-test--announce-window compositor manager id "Emacs" token
+                                (emacs-pid))
+    token))
+
+(ert-deftest erwm-test-frame-found-by-title-token ()
+  "A window with this Emacs's pid and a frame's title token is that frame.
+The frame then gets its own title back."
+  (let ((old-title (frame-parameter (selected-frame) 'title)))
+    (unwind-protect
+        (erwm-test--with-fake-compositor
+         (lambda (connection compositor)
+           (let ((manager (erwm-test--manager connection)))
+             (should (string-prefix-p "erwm-frame-"
+                                      (erwm-test--announce-frame
+                                       connection compositor manager
+                                       #xff000001)))
+             (erwm-test--wait (lambda ()
+                                (let ((window (erwm--find-window
+                                               connection #xff000001)))
+                                  (and window (erwm--window-frame window)))))
+             (should (eq (erwm--window-frame
+                          (erwm--find-window connection #xff000001))
+                         (selected-frame)))
+             (should (equal (frame-parameter (selected-frame) 'title)
+                            old-title)))))
+      (set-frame-parameter (selected-frame) 'title old-title))))
+
+(ert-deftest erwm-test-frame-covers-output ()
+  "The frame covers its output at the bottom of the stack and gets focus.
+A manage sequence without changes sends nothing again; a new output
+size is proposed again."
+  (let ((old-title (frame-parameter (selected-frame) 'title)))
+    (unwind-protect
+        (erwm-test--with-fake-compositor
+         (lambda (connection compositor)
+           (let ((manager (erwm-test--manager connection))
+                 (output #xff000001)
+                 (seat #xff000002)
+                 (frame #xff000003))
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'output output)
+             (erwm-test--send-event compositor output 'river-output-v1
+                                    'position 100 50)
+             (erwm-test--send-event compositor output 'river-output-v1
+                                    'dimensions 1280 720)
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'seat seat)
+             (erwm-test--announce-frame connection compositor manager frame)
+             (erwm-test--wait (lambda ()
+                                (erwm-test--request-arguments
+                                 compositor seat 'river-seat-v1
+                                 'focus-window)))
+             (let ((node (erwm--window-node
+                          (erwm--find-window connection frame))))
+               (should (equal (erwm-test--request-arguments
+                               compositor frame 'river-window-v1
+                               'propose-dimensions)
+                              '((1280 720))))
+               (should (equal (erwm-test--request-arguments
+                               compositor node 'river-node-v1 'set-position)
+                              '((100 50))))
+               (should (erwm-test--request-arguments
+                        compositor node 'river-node-v1 'place-bottom))
+               (should (erwm-test--request-arguments
+                        compositor frame 'river-window-v1 'show))
+               (should (equal (erwm-test--request-arguments
+                               compositor seat 'river-seat-v1 'focus-window)
+                              (list (list frame))))
+               (erwm-test--send-event compositor manager
+                                      'river-window-manager-v1 'manage-start)
+               (erwm-test--send-event compositor output 'river-output-v1
+                                      'dimensions 1920 1080)
+               (erwm-test--send-event compositor manager
+                                      'river-window-manager-v1 'manage-start)
+               (erwm-test--wait (lambda ()
+                                  (= (length (erwm-test--request-arguments
+                                              compositor frame
+                                              'river-window-v1
+                                              'propose-dimensions))
+                                     2)))
+               (should (equal (erwm-test--request-arguments
+                               compositor frame 'river-window-v1
+                               'propose-dimensions)
+                              '((1280 720) (1920 1080))))))))
+      (set-frame-parameter (selected-frame) 'title old-title))))
 
 (provide 'erwm-test)
 ;;; erwm-test.el ends here

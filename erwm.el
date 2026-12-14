@@ -258,6 +258,12 @@ its interface: erwm keeps window data in its own tables."
   (manager nil :documentation "Id of the river_window_manager_v1 object.")
   (windows (make-hash-table)
            :documentation "The `erwm--window' of each river window, by id.")
+  (outputs (make-hash-table)
+           :documentation "The `erwm--output' of each river output, by id.")
+  (seats nil :documentation "Ids of the river_seat_v1 objects.")
+  (focused nil :documentation "The `erwm--window' that has keyboard focus.")
+  (frame-tokens (make-hash-table :test #'equal)
+                :documentation "(FRAME . OLD-TITLE) of each title token.")
   (globals (make-hash-table)
            :documentation "(INTERFACE . VERSION) of each global, by name.")
   (callbacks (make-hash-table)
@@ -632,7 +638,8 @@ return as soon as data comes: Info node `(elisp)Accepting Output'."
 (defconst erwm--answer-seconds 5
   "Seconds erwm waits for river at start and stop before it gives up.")
 
-(defvar erwm--manage-functions (list #'erwm--manage-apps)
+(defvar erwm--manage-functions (list #'erwm--manage-frames
+                                     #'erwm--manage-apps)
   "Functions to call with the connection in each manage sequence.
 They may change window management state and rendering state.  When
 one fails, erwm still finishes the sequence.")
@@ -655,6 +662,8 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (erwm--roundtrip connection erwm--answer-seconds)
           (erwm--add-manager-listeners connection)
           (erwm--add-app-listeners connection)
+          (erwm--add-output-listeners connection)
+          (erwm--tag-frames connection (erwm--emacs-frames))
           (setf (erwm--connection-manager connection)
                 (erwm--bind connection 'river-window-manager-v1))
           (erwm--roundtrip connection erwm--answer-seconds)
@@ -663,19 +672,13 @@ roundtrip lets river's unavailable event arrive before erwm returns."
              (signal (car error) (cdr error))))))
 
 (defun erwm--add-manager-listeners (connection)
-  "Listen on CONNECTION to the events that drive river's main loop.
-Also destroy each output and seat that river is done with; windows
-are left to `erwm--add-app-listeners'."
+  "Listen on CONNECTION to the events that drive river's main loop."
   (erwm--add-listener connection 'river-window-manager-v1 'unavailable
                       #'erwm--on-unavailable)
   (erwm--add-listener connection 'river-window-manager-v1 'manage-start
                       #'erwm--on-manage-start)
   (erwm--add-listener connection 'river-window-manager-v1 'render-start
-                      #'erwm--on-render-start)
-  (erwm--add-listener connection 'river-output-v1 'removed
-                      #'erwm--destroy-object)
-  (erwm--add-listener connection 'river-seat-v1 'removed
-                      #'erwm--destroy-object))
+                      #'erwm--on-render-start))
 
 (defun erwm--stop (connection)
   "Stop being river's window manager and close CONNECTION.
@@ -751,7 +754,10 @@ The record owns these facts; the buffer of an app links back to it."
   (pid nil :documentation "The unreliable_pid river sent, or nil.")
   (buffer nil :documentation "The app's buffer, once erwm made it.")
   (close-requested nil
-                   :documentation "Non-nil when a close waits to be sent."))
+                   :documentation "Non-nil when a close waits to be sent.")
+  (frame nil :documentation "The Emacs frame this window shows, or nil.")
+  (node nil :documentation "Id of the window's river_node_v1, once asked.")
+  (box nil :documentation "The (X Y WIDTH HEIGHT) erwm sent last, or nil."))
 
 (defvar-local erwm--app nil
   "The `erwm--window' record of the app this buffer shows.")
@@ -879,6 +885,187 @@ sequence, so erwm asks for one with manage_dirty."
     (setf (erwm--window-close-requested window) t)
     (erwm--send connection (erwm--connection-manager connection)
                 'manage-dirty)))
+
+;;;; Outputs and frames
+
+;; erwm shows one Emacs frame on each output.  A frame is a river
+;; window like any app, and Lisp cannot put a frame on an output, so
+;; erwm places it: at the output's position, as large as the output,
+;; below the apps.  Never fullscreen: river puts a fullscreen window
+;; above all normal windows (river/WindowManager.zig), which would
+;; hide the apps.  erwm knows a frame's window by the pid of this
+;; Emacs plus a title token it gives the frame before river announces
+;; it; rau matches a title prefix (rau-be.el), reka the pid
+;; (src/lib.rs).  Child frames and tooltips are popups or subsurfaces
+;; in this Emacs (pwaylfns.c), never river windows.  Uses: App
+;; buffers.
+
+(cl-defstruct (erwm--output (:constructor erwm--output-create)
+                            (:copier nil))
+  "A river output and the frame erwm shows on it."
+  (id nil :documentation "Id of the river_output_v1 object.")
+  (x 0 :documentation "Left edge, in river's logical coordinates.")
+  (y 0 :documentation "Top edge, in river's logical coordinates.")
+  (width 0 :documentation "Width in logical pixels.")
+  (height 0 :documentation "Height in logical pixels.")
+  (window nil :documentation "The `erwm--window' of its frame, or nil."))
+
+(defvar erwm--frame-token-count 0
+  "Number of frame title tokens handed out, to keep them unique.")
+
+(defun erwm--add-output-listeners (connection)
+  "Listen on CONNECTION to outputs and seats."
+  (erwm--add-listener connection 'river-window-manager-v1 'output
+                      #'erwm--on-output)
+  (erwm--add-listener connection 'river-output-v1 'position
+                      #'erwm--on-output-position)
+  (erwm--add-listener connection 'river-output-v1 'dimensions
+                      #'erwm--on-output-dimensions)
+  (erwm--add-listener connection 'river-output-v1 'removed
+                      #'erwm--on-output-removed)
+  (erwm--add-listener connection 'river-window-manager-v1 'seat
+                      #'erwm--on-seat)
+  (erwm--add-listener connection 'river-seat-v1 'removed
+                      #'erwm--on-seat-removed))
+
+(defun erwm--manage-frames (connection)
+  "Show a frame of this Emacs on each output of CONNECTION, and focus it."
+  (maphash (lambda (_id window)
+             (when (and (erwm--own-frame-p window)
+                        (not (erwm--window-frame window)))
+               (erwm--link-frame connection window)))
+           (erwm--connection-windows connection))
+  (maphash (lambda (_id output)
+             (erwm--place-frame connection output))
+           (erwm--connection-outputs connection))
+  (erwm--focus-frame connection))
+
+(defun erwm--place-frame (connection output)
+  "Show a frame over OUTPUT on CONNECTION, at the bottom of the stack."
+  (when-let* ((window (erwm--output-frame-window connection output)))
+    (when (erwm--place-window window (erwm--output-x output)
+                              (erwm--output-y output)
+                              (erwm--output-width output)
+                              (erwm--output-height output))
+      (erwm--send connection (erwm--window-node-id window) 'place-bottom))))
+
+(defun erwm--place-window (window x y width height)
+  "Give WINDOW the box at X Y of WIDTH and HEIGHT, and show it.
+Return non-nil when erwm sent the box, nil when it was sent before.
+propose_dimensions is window management state, set_position and show
+are rendering state, so all may go in a manage sequence
+\(river-window-management-v1.xml).  The app may take another size."
+  (let ((box (list x y width height))
+        (connection (erwm--window-connection window))
+        (id (erwm--window-id window)))
+    (unless (equal box (erwm--window-box window))
+      (erwm--send connection id 'propose-dimensions width height)
+      (erwm--send connection (erwm--window-node-id window) 'set-position x y)
+      (erwm--send connection id 'show)
+      (setf (erwm--window-box window) box))))
+
+(defun erwm--window-node-id (window)
+  "Return the river_node_v1 of WINDOW, which places it on screen.
+erwm asks for it once (river_window_v1.get_node)."
+  (or (erwm--window-node window)
+      (setf (erwm--window-node window)
+            (erwm--send (erwm--window-connection window)
+                        (erwm--window-id window) 'get-node))))
+
+(defun erwm--output-frame-window (connection output)
+  "Return the frame window shown on OUTPUT of CONNECTION.
+When OUTPUT has none, or its frame's window has closed, take a frame
+window that no output shows yet."
+  (let ((window (erwm--output-window output)))
+    (unless (and window (eq window (erwm--find-window
+                                    connection (erwm--window-id window))))
+      (setq window (erwm--free-frame-window connection))
+      (setf (erwm--output-window output) window))
+    window))
+
+(defun erwm--free-frame-window (connection)
+  "Return a frame window on CONNECTION that no output shows, or nil."
+  (let ((taken (cl-loop for output being the hash-values
+                        of (erwm--connection-outputs connection)
+                        collect (erwm--output-window output))))
+    (cl-loop for window being the hash-values
+             of (erwm--connection-windows connection)
+             when (and (erwm--window-frame window) (not (memq window taken)))
+             return window)))
+
+(defun erwm--focus-frame (connection)
+  "Give keyboard focus on CONNECTION to the frame on the first output.
+For now keys always go to Emacs; focus rules for apps come later.
+focus_window is window management state (river_seat_v1.focus_window)."
+  (let ((window (cl-loop for output being the hash-values
+                         of (erwm--connection-outputs connection)
+                         thereis (erwm--output-window output))))
+    (when (and window (not (eq window (erwm--connection-focused connection))))
+      (dolist (seat (erwm--connection-seats connection))
+        (erwm--send connection seat 'focus-window (erwm--window-id window)))
+      (setf (erwm--connection-focused connection) window))))
+
+(defun erwm--emacs-frames ()
+  "Return the graphical top-level frames of this Emacs."
+  (cl-remove-if-not (lambda (frame)
+                      (and (display-graphic-p frame)
+                           (not (frame-parent frame))
+                           (not (frame-parameter frame 'tooltip))))
+                    (frame-list)))
+
+(defun erwm--tag-frames (connection frames)
+  "Give each of FRAMES a title token that erwm can find on CONNECTION.
+river reports a window's title, and the title is the only string an
+Emacs frame can choose: its app_id is always Emacs (pwaylfns.c)."
+  (dolist (frame frames)
+    (let ((token (format "erwm-frame-%d" (cl-incf erwm--frame-token-count))))
+      (puthash token (cons frame (frame-parameter frame 'title))
+               (erwm--connection-frame-tokens connection))
+      (set-frame-parameter frame 'title token))))
+
+(defun erwm--link-frame (connection window)
+  "Link WINDOW on CONNECTION to the frame whose title token it shows.
+Then give the frame its own title back."
+  (let* ((tokens (erwm--connection-frame-tokens connection))
+         (title (erwm--window-title window))
+         (entry (and title (gethash title tokens))))
+    (when entry
+      (remhash title tokens)
+      (setf (erwm--window-frame window) (car entry))
+      (set-frame-parameter (car entry) 'title (cdr entry)))))
+
+(defun erwm--on-output (connection _manager id)
+  "Keep a record of the new river output ID on CONNECTION."
+  (puthash id (erwm--output-create :id id)
+           (erwm--connection-outputs connection)))
+
+(defun erwm--on-output-position (connection id x y)
+  "Store the position X Y of the output ID on CONNECTION."
+  (let ((output (gethash id (erwm--connection-outputs connection))))
+    (setf (erwm--output-x output) x
+          (erwm--output-y output) y)))
+
+(defun erwm--on-output-dimensions (connection id width height)
+  "Store the size WIDTH and HEIGHT of the output ID on CONNECTION."
+  (let ((output (gethash id (erwm--connection-outputs connection))))
+    (setf (erwm--output-width output) width
+          (erwm--output-height output) height)))
+
+(defun erwm--on-output-removed (connection id)
+  "Forget the output ID on CONNECTION and destroy it."
+  (remhash id (erwm--connection-outputs connection))
+  (erwm--destroy-object connection id))
+
+(defun erwm--on-seat (connection _manager id)
+  "Keep the new seat ID on CONNECTION, and focus again on it."
+  (push id (erwm--connection-seats connection))
+  (setf (erwm--connection-focused connection) nil))
+
+(defun erwm--on-seat-removed (connection id)
+  "Forget the seat ID on CONNECTION and destroy it."
+  (setf (erwm--connection-seats connection)
+        (delq id (erwm--connection-seats connection)))
+  (erwm--destroy-object connection id))
 
 (provide 'erwm)
 ;;; erwm.el ends here
