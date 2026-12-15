@@ -479,7 +479,12 @@ The next event still reaches its listener."
             (manager (erwm--connection-manager connection)))
        (should (eq (erwm--object-interface connection manager)
                    'river-window-manager-v1))
+       (should (eq erwm--connection connection))
+       (should (memq #'erwm--on-window-change window-state-change-functions))
        (erwm--stop connection)
+       (should-not erwm--connection)
+       (should-not (memq #'erwm--on-window-change
+                         window-state-change-functions))
        (should-not (process-live-p (erwm--connection-process connection)))
        (erwm-test--wait (lambda ()
                           (member (list manager 1)
@@ -802,6 +807,122 @@ size is proposed again."
                                'propose-dimensions)
                               '((1280 720) (1920 1080))))))))
       (set-frame-parameter (selected-frame) 'title old-title))))
+
+;;; Placing apps
+
+(ert-deftest erwm-test-app-placed-over-its-window ()
+  "An app covers the body of the Emacs window that shows its buffer.
+It is cut to the body and raised above the frames.  When no window
+shows its buffer it is hidden, and it shows again when one does."
+  (let ((old-title (frame-parameter (selected-frame) 'title))
+        (old-buffer (window-buffer (selected-window))))
+    (unwind-protect
+        (erwm-test--with-fake-compositor
+         (lambda (connection compositor)
+           (let ((manager (erwm-test--manager connection))
+                 (output #xff000001)
+                 (app #xff000004))
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'output output)
+             (erwm-test--send-event compositor output 'river-output-v1
+                                    'position 100 50)
+             (erwm-test--send-event compositor output 'river-output-v1
+                                    'dimensions 1280 720)
+             (erwm-test--announce-frame connection compositor manager
+                                        #xff000003)
+             (erwm-test--announce-window compositor manager app "foot"
+                                         "shell")
+             (erwm-test--wait (lambda ()
+                                (erwm-test--request-arguments
+                                 compositor app 'river-window-v1
+                                 'set-clip-box)))
+             (let* ((edges (window-body-pixel-edges (selected-window)))
+                    (width (- (nth 2 edges) (nth 0 edges)))
+                    (height (- (nth 3 edges) (nth 1 edges)))
+                    (node (erwm--window-node
+                           (erwm--find-window connection app))))
+               (should (eq (window-buffer (selected-window))
+                           (get-buffer "shell - foot")))
+               (should (equal (erwm-test--request-arguments
+                               compositor app 'river-window-v1
+                               'propose-dimensions)
+                              (list (list width height))))
+               (should (equal (erwm-test--request-arguments
+                               compositor node 'river-node-v1 'set-position)
+                              (list (list (+ 100 (nth 0 edges))
+                                          (+ 50 (nth 1 edges))))))
+               (should (equal (erwm-test--request-arguments
+                               compositor app 'river-window-v1
+                               'set-clip-box)
+                              (list (list 0 0 width height))))
+               (should (erwm-test--request-arguments
+                        compositor node 'river-node-v1 'place-top))
+               (set-window-buffer (selected-window) old-buffer)
+               (erwm-test--send-event compositor manager
+                                      'river-window-manager-v1 'manage-start)
+               (erwm-test--wait (lambda ()
+                                  (erwm-test--request-arguments
+                                   compositor app 'river-window-v1 'hide)))
+               (set-window-buffer (selected-window)
+                                  (get-buffer "shell - foot"))
+               (erwm-test--send-event compositor manager
+                                      'river-window-manager-v1 'manage-start)
+               (erwm-test--wait (lambda ()
+                                  (= 2 (length (erwm-test--request-arguments
+                                                compositor app
+                                                'river-window-v1
+                                                'show)))))))))
+      (set-frame-parameter (selected-frame) 'title old-title)
+      (erwm-test--kill-app-buffers)
+      (set-window-buffer (selected-window) old-buffer))))
+
+(ert-deftest erwm-test-app-box-uses-display-scale ()
+  "An app's box is in river's logical pixels: Emacs pixels over the scale."
+  (let ((old-title (frame-parameter (selected-frame) 'title))
+        (old-buffer (window-buffer (selected-window))))
+    (unwind-protect
+        (erwm-test--with-fake-compositor
+         (lambda (connection compositor)
+           (let ((manager (erwm-test--manager connection))
+                 (app #xff000004))
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'output
+                                    #xff000001)
+             (erwm-test--send-event compositor #xff000001 'river-output-v1
+                                    'position 100 50)
+             (erwm-test--announce-frame connection compositor manager
+                                        #xff000003)
+             (erwm-test--announce-window compositor manager app "foot"
+                                         "shell")
+             (erwm-test--wait (lambda () (get-buffer "shell - foot")))
+             (cl-letf (((symbol-function 'frame-monitor-attribute)
+                        (lambda (attribute &rest _)
+                          (and (eq attribute 'scale-factor) 2))))
+               (let ((edges (window-body-pixel-edges (selected-window))))
+                 (should (equal (erwm--app-box
+                                 connection
+                                 (erwm--find-window connection app))
+                                (list (+ 100 (round (nth 0 edges) 2))
+                                      (+ 50 (round (nth 1 edges) 2))
+                                      (round (- (nth 2 edges) (nth 0 edges))
+                                             2)
+                                      (round (- (nth 3 edges) (nth 1 edges))
+                                             2)))))))))
+      (set-frame-parameter (selected-frame) 'title old-title)
+      (erwm-test--kill-app-buffers)
+      (set-window-buffer (selected-window) old-buffer))))
+
+(ert-deftest erwm-test-window-change-asks-for-manage ()
+  "An Emacs window change asks river for a manage sequence."
+  (erwm-test--with-fake-compositor
+   (lambda (connection compositor)
+     (let* ((manager (erwm-test--manager connection))
+            (erwm--connection connection)
+            (dirty (list manager (erwm-test--opcode 'river-window-manager-v1
+                                                    'manage-dirty))))
+       (erwm--on-window-change (selected-frame))
+       (erwm-test--wait (lambda ()
+                          (member dirty (erwm-test--requests compositor))))))))
 
 (provide 'erwm-test)
 ;;; erwm-test.el ends here

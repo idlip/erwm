@@ -638,8 +638,12 @@ return as soon as data comes: Info node `(elisp)Accepting Output'."
 (defconst erwm--answer-seconds 5
   "Seconds erwm waits for river at start and stop before it gives up.")
 
+(defvar erwm--connection nil
+  "The connection of the running erwm session, or nil.")
+
 (defvar erwm--manage-functions (list #'erwm--manage-frames
-                                     #'erwm--manage-apps)
+                                     #'erwm--manage-apps
+                                     #'erwm--manage-placement)
   "Functions to call with the connection in each manage sequence.
 They may change window management state and rendering state.  When
 one fails, erwm still finishes the sequence.")
@@ -667,6 +671,8 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (setf (erwm--connection-manager connection)
                 (erwm--bind connection 'river-window-manager-v1))
           (erwm--roundtrip connection erwm--answer-seconds)
+          (setq erwm--connection connection)
+          (add-hook 'window-state-change-functions #'erwm--on-window-change)
           connection)
       (error (erwm--disconnect connection)
              (signal (car error) (cdr error))))))
@@ -688,6 +694,9 @@ handles stop (handleRequest in river/WindowManager.zig), so finished
 has come before the answer.  river then makes every window inert, and
 another window manager can take over."
   (let ((manager (erwm--connection-manager connection)))
+    (when (eq connection erwm--connection)
+      (remove-hook 'window-state-change-functions #'erwm--on-window-change)
+      (setq erwm--connection nil))
     (unwind-protect
         (progn
           (erwm--send connection manager 'stop)
@@ -804,7 +813,9 @@ app buffer.  rau also shows its new buffers with `display-buffer'."
   (let ((buffer (generate-new-buffer (erwm--app-buffer-name window))))
     (with-current-buffer buffer
       (erwm-app-mode)
-      (setq erwm--app window))
+      (setq erwm--app window)
+      (let ((inhibit-read-only t))
+        (insert "This app is shown in another Emacs window.\n")))
     (setf (erwm--window-buffer window) buffer)
     (display-buffer buffer '((display-buffer-same-window)
                              (category . erwm-app)))))
@@ -1066,6 +1077,87 @@ Then give the frame its own title back."
   (setf (erwm--connection-seats connection)
         (delq id (erwm--connection-seats connection)))
   (erwm--destroy-object connection id))
+
+;;;; Placing apps
+
+;; An app shows over the body of one Emacs window that shows its
+;; buffer: the selected window when it does, else the first one that
+;; `get-buffer-window' finds.  The position is the frame's origin (where
+;; erwm put the frame) plus the window's body edges.  Emacs counts
+;; device pixels and river logical ones, so erwm divides by the display
+;; scale.  The app may pick another size, so erwm clips it to the body
+;; (set_clip_box).  An app whose buffer no window shows is hidden.
+;; Emacs runs `window-state-change-functions' after a buffer, size or
+;; selection change in a frame (Info node `(elisp)Window Hooks'); erwm
+;; then asks river for a manage sequence and places what changed.  rau
+;; and reka place apps the same way (rau-be.el, src/lib.rs).  Uses:
+;; Outputs and frames.
+
+(defun erwm--on-window-change (_frame)
+  "Ask river for a manage sequence after an Emacs window change.
+FRAME is the frame whose windows changed.  The request is cheap, and
+river joins those that come before the sequence starts
+\(handleRequest in river/WindowManager.zig sets a flag)."
+  (when (and erwm--connection
+             (process-live-p (erwm--connection-process erwm--connection)))
+    (erwm--send erwm--connection (erwm--connection-manager erwm--connection)
+                'manage-dirty)))
+
+(defun erwm--manage-placement (connection)
+  "Place each app on CONNECTION over its Emacs window, or hide it."
+  (maphash (lambda (_id window)
+             (when (erwm--window-buffer window)
+               (let ((box (erwm--app-box connection window)))
+                 (if box
+                     (erwm--show-app connection window box)
+                   (erwm--hide-app connection window)))))
+           (erwm--connection-windows connection)))
+
+(defun erwm--app-box (connection window)
+  "Return the (X Y WIDTH HEIGHT) for the app WINDOW on CONNECTION.
+Return nil when no Emacs window on a frame that erwm shows displays
+its buffer."
+  (let* ((buffer (erwm--window-buffer window))
+         (emacs-window (and (buffer-live-p buffer)
+                            (get-buffer-window buffer 'visible)))
+         (frame (and emacs-window (window-frame emacs-window)))
+         (output (and frame (erwm--frame-output connection frame))))
+    (when output
+      (let ((scale (erwm--frame-scale frame))
+            (edges (window-body-pixel-edges emacs-window)))
+        (list (+ (erwm--output-x output) (round (nth 0 edges) scale))
+              (+ (erwm--output-y output) (round (nth 1 edges) scale))
+              (round (- (nth 2 edges) (nth 0 edges)) scale)
+              (round (- (nth 3 edges) (nth 1 edges)) scale))))))
+
+(defun erwm--frame-output (connection frame)
+  "Return the output on CONNECTION that shows FRAME, or nil."
+  (cl-loop for output being the hash-values
+           of (erwm--connection-outputs connection)
+           when (let ((window (erwm--output-window output)))
+                  (and window (eq (erwm--window-frame window) frame)))
+           return output))
+
+(defun erwm--frame-scale (frame)
+  "Return how many of FRAME's pixels make one logical pixel of river.
+This Emacs lays frames out at the display scale, which only the
+scale-factor monitor attribute reports; `frame-scale-factor' is
+always 1 here (pwaylfns.c, frame.h)."
+  (or (frame-monitor-attribute 'scale-factor frame) 1))
+
+(defun erwm--show-app (connection window box)
+  "Show the app WINDOW on CONNECTION in BOX, cut to it, above the frames."
+  (when (erwm--place-window window (nth 0 box) (nth 1 box)
+                            (nth 2 box) (nth 3 box))
+    (erwm--send connection (erwm--window-id window) 'set-clip-box
+                0 0 (nth 2 box) (nth 3 box))
+    (erwm--send connection (erwm--window-node-id window) 'place-top)))
+
+(defun erwm--hide-app (connection window)
+  "Hide the app WINDOW on CONNECTION, unless it is hidden already."
+  (when (erwm--window-box window)
+    (erwm--send connection (erwm--window-id window) 'hide)
+    (setf (erwm--window-box window) nil)))
 
 (provide 'erwm)
 ;;; erwm.el ends here
