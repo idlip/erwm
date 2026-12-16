@@ -1162,19 +1162,21 @@ river joins those that come before the sequence starts
 (defun erwm--app-box (connection window)
   "Return the (X Y WIDTH HEIGHT) for the app WINDOW on CONNECTION.
 Return nil when no Emacs window on a frame that erwm shows displays
-its buffer."
+its buffer.  Each edge is rounded to logical pixels on its own, so two
+Emacs windows that touch give app boxes that touch too."
   (let* ((buffer (erwm--window-buffer window))
          (emacs-window (and (buffer-live-p buffer)
                             (get-buffer-window buffer 'visible)))
          (frame (and emacs-window (window-frame emacs-window)))
          (output (and frame (erwm--frame-output connection frame))))
     (when output
-      (let ((scale (erwm--frame-scale frame))
-            (edges (window-body-pixel-edges emacs-window)))
-        (list (+ (erwm--output-x output) (round (nth 0 edges) scale))
-              (+ (erwm--output-y output) (round (nth 1 edges) scale))
-              (round (- (nth 2 edges) (nth 0 edges)) scale)
-              (round (- (nth 3 edges) (nth 1 edges)) scale))))))
+      (let* ((scale (erwm--frame-scale frame))
+             (edges (mapcar (lambda (edge) (round edge scale))
+                            (window-body-pixel-edges emacs-window))))
+        (list (+ (erwm--output-x output) (nth 0 edges))
+              (+ (erwm--output-y output) (nth 1 edges))
+              (- (nth 2 edges) (nth 0 edges))
+              (- (nth 3 edges) (nth 1 edges)))))))
 
 (defun erwm--frame-output (connection frame)
   "Return the output on CONNECTION that shows FRAME, or nil."

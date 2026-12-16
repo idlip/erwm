@@ -986,19 +986,17 @@ shows its buffer it is hidden, and it shows again when one does."
              (erwm-test--announce-window compositor manager app "foot"
                                          "shell")
              (erwm-test--wait (lambda () (get-buffer "shell - foot")))
+             ;; At scale 2, edges 1 and 6 round to 0 and 3: width 3.
+             ;; Rounding the width 5 on its own would give 2.
              (cl-letf (((symbol-function 'frame-monitor-attribute)
                         (lambda (attribute &rest _)
-                          (and (eq attribute 'scale-factor) 2))))
-               (let ((edges (window-body-pixel-edges (selected-window))))
-                 (should (equal (erwm--app-box
-                                 connection
-                                 (erwm--find-window connection app))
-                                (list (+ 100 (round (nth 0 edges) 2))
-                                      (+ 50 (round (nth 1 edges) 2))
-                                      (round (- (nth 2 edges) (nth 0 edges))
-                                             2)
-                                      (round (- (nth 3 edges) (nth 1 edges))
-                                             2)))))))))
+                          (and (eq attribute 'scale-factor) 2)))
+                       ((symbol-function 'window-body-pixel-edges)
+                        (lambda (&rest _) '(1 1 6 6))))
+               (should (equal (erwm--app-box
+                               connection
+                               (erwm--find-window connection app))
+                              '(100 50 3 3)))))))
       (set-frame-parameter (selected-frame) 'title old-title)
       (erwm-test--kill-app-buffers)
       (set-window-buffer (selected-window) old-buffer))))
