@@ -458,15 +458,23 @@ The connection is kept in a process property, as ewc.el keeps its
 client (ewc--filter)."
   (erwm--receive (process-get process 'erwm-connection) chunk))
 
+(defvar erwm--close-functions (list #'erwm--end-session)
+  "Functions to call with a connection once it has closed.
+They run however it closed: by erwm, by the compositor, or after a
+protocol error.")
+
 (defun erwm--sentinel (process event)
   "Warn once when PROCESS closes, unless erwm closed it.
-EVENT says why it closed.  The sentinel in ewc-connect of ewc.el
-shows every event; erwm stays quiet when `erwm--disconnect' closed
-it."
-  (unless (or (process-live-p process) (process-get process 'erwm-closing))
-    (display-warning 'erwm (format "Compositor connection closed: %s"
-                                   (string-trim event))
-                     :error)))
+EVENT says why it closed.  Then call `erwm--close-functions'.  The
+sentinel in ewc-connect of ewc.el shows every event; erwm stays quiet
+when `erwm--disconnect' closed it."
+  (unless (process-live-p process)
+    (unless (process-get process 'erwm-closing)
+      (display-warning 'erwm (format "Compositor connection closed: %s"
+                                     (string-trim event))
+                       :error))
+    (run-hook-with-args 'erwm--close-functions
+                        (process-get process 'erwm-connection))))
 
 (defun erwm--disconnect (connection)
   "Close CONNECTION without the warning of `erwm--sentinel'."
@@ -694,9 +702,6 @@ handles stop (handleRequest in river/WindowManager.zig), so finished
 has come before the answer.  river then makes every window inert, and
 another window manager can take over."
   (let ((manager (erwm--connection-manager connection)))
-    (when (eq connection erwm--connection)
-      (remove-hook 'window-state-change-functions #'erwm--on-window-change)
-      (setq erwm--connection nil))
     (unwind-protect
         (progn
           (erwm--send connection manager 'stop)
@@ -887,6 +892,24 @@ kills it later.  rau and EXWM keep the buffer the same way."
              (message "erwm: Asked the app to close")
              nil)
     t))
+
+(defun erwm--end-session (connection)
+  "Forget the erwm session on CONNECTION, which has closed.
+Stop following Emacs windows, and kill the app buffers: erwm no longer
+manages their apps, and a new session gives each app a new buffer.
+The sentinel runs this however the connection closed, also right
+inside `erwm--disconnect': `delete-process' runs the sentinel at once
+\(status_notify in process.c)."
+  (when (eq connection erwm--connection)
+    (remove-hook 'window-state-change-functions #'erwm--on-window-change)
+    (setq erwm--connection nil))
+  (maphash (lambda (_id window)
+             (let ((buffer (erwm--window-buffer window)))
+               (when (buffer-live-p buffer)
+                 (with-current-buffer buffer
+                   (setq erwm--app nil))
+                 (kill-buffer buffer))))
+           (erwm--connection-windows connection)))
 
 (defun erwm--request-close (window)
   "Ask the app of WINDOW to close in the next manage sequence.

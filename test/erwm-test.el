@@ -637,6 +637,23 @@ A `display-buffer-alist' rule for (category . erwm-app) decides where."
            (should (eq (window-buffer (selected-window)) (car shown)))))
       (erwm-test--kill-app-buffers))))
 
+(ert-deftest erwm-test-lost-connection-kills-app-buffers ()
+  "When river goes away, erwm kills the app buffers of that session."
+  (let ((warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (&rest arguments) (push arguments warnings))))
+      (unwind-protect
+          (erwm-test--with-fake-compositor
+           (lambda (connection compositor)
+             (erwm-test--announce-window compositor
+                                         (erwm-test--manager connection)
+                                         #xff000001 "foot" "shell")
+             (erwm-test--wait (lambda () (get-buffer "shell - foot")))
+             (delete-process compositor)
+             (erwm-test--wait (lambda () (not (get-buffer "shell - foot"))))
+             (should (= (length warnings) 1))))
+        (erwm-test--kill-app-buffers)))))
+
 (ert-deftest erwm-test-title-renames-buffer ()
   "A new title renames the app's buffer."
   (unwind-protect
