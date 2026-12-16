@@ -808,6 +808,97 @@ size is proposed again."
                               '((1280 720) (1920 1080))))))))
       (set-frame-parameter (selected-frame) 'title old-title))))
 
+(ert-deftest erwm-test-output-without-frame-gets-one ()
+  "An output with no free frame makes erwm ask for a new frame, once.
+The frame gets a title token, so erwm can find its window later."
+  (let ((made nil))
+    (cl-letf (((symbol-function 'make-frame)
+               (lambda (parameters)
+                 (push parameters made)
+                 (selected-frame))))
+      (erwm-test--with-fake-compositor
+       (lambda (connection compositor)
+         (let ((manager (erwm-test--manager connection)))
+           (erwm-test--send-event compositor manager 'river-window-manager-v1
+                                  'output #xff000001)
+           (erwm-test--send-event compositor manager 'river-window-manager-v1
+                                  'manage-start)
+           (erwm-test--send-event compositor manager 'river-window-manager-v1
+                                  'manage-start)
+           (erwm-test--wait (lambda () made))
+           (accept-process-output nil 0.1)
+           (should (= (length made) 1))
+           (let ((token (alist-get 'title (car made))))
+             (should (alist-get 'erwm-made (car made)))
+             (should (string-prefix-p "erwm-frame-" token))
+             (should (gethash token (erwm--connection-frame-tokens
+                                     connection))))))))))
+
+(ert-deftest erwm-test-frame-of-removed-output-is-deleted ()
+  "When an output goes away, erwm deletes the frame it made for it."
+  (erwm-test--remove-output-with-frame (list (selected-frame) 'other-frame)
+                                       t (list (selected-frame))))
+
+(ert-deftest erwm-test-last-frame-is-kept ()
+  "erwm keeps the last frame of Emacs, even when its output goes away."
+  (erwm-test--remove-output-with-frame (list (selected-frame)) t nil))
+
+(ert-deftest erwm-test-users-frame-is-kept ()
+  "erwm never deletes a frame the user had before erwm started."
+  (erwm-test--remove-output-with-frame (list (selected-frame) 'other-frame)
+                                       nil nil))
+
+(defun erwm-test--remove-output-with-frame (frames made expected)
+  "Remove the output that shows a frame, while Emacs has FRAMES.
+MADE says whether erwm made that frame.  Check that erwm deletes the
+EXPECTED frames."
+  (let ((deleted nil)
+        (old-made (frame-parameter (selected-frame) 'erwm-made)))
+    (set-frame-parameter (selected-frame) 'erwm-made made)
+    (unwind-protect
+        (cl-letf (((symbol-function 'delete-frame)
+                   (lambda (frame &rest _) (push frame deleted)))
+                  ((symbol-function 'erwm--emacs-frames)
+                   (lambda () frames)))
+          (erwm-test--remove-output-with-frame-1 (lambda () deleted)
+                                                 expected))
+      (set-frame-parameter (selected-frame) 'erwm-made old-made))))
+
+(defun erwm-test--remove-output-with-frame-1 (deleted expected)
+  "Show the selected frame on an output, remove it, check the deletes.
+DELETED returns the frames deleted so far; EXPECTED is what it should
+return at the end."
+  (erwm-test--with-fake-compositor
+   (lambda (connection compositor)
+     (let* ((manager (erwm-test--manager connection))
+            (finish (list manager (erwm-test--opcode 'river-window-manager-v1
+                                                     'manage-finish))))
+       (erwm-test--send-event compositor manager 'river-window-manager-v1
+                              'window #xff000003)
+       (erwm-test--send-event compositor #xff000003 'river-window-v1
+                              'unreliable-pid (emacs-pid))
+       (erwm-test--send-event compositor manager 'river-window-manager-v1
+                              'output #xff000001)
+       (erwm-test--wait (lambda ()
+                          (erwm--find-window connection #xff000003)))
+       (setf (erwm--window-frame (erwm--find-window connection #xff000003))
+             (selected-frame))
+       (erwm-test--send-event compositor manager 'river-window-manager-v1
+                              'manage-start)
+       (erwm-test--wait (lambda ()
+                          (erwm-test--request-arguments
+                           compositor #xff000003 'river-window-v1 'show)))
+       (should-not (funcall deleted))
+       (erwm-test--send-event compositor #xff000001 'river-output-v1 'removed)
+       (erwm-test--send-event compositor manager 'river-window-manager-v1
+                              'manage-start)
+       (erwm-test--wait (lambda ()
+                          (= 2 (cl-count finish
+                                         (erwm-test--requests compositor)
+                                         :test #'equal))))
+       (accept-process-output nil 0.1)
+       (should (equal (funcall deleted) expected))))))
+
 ;;; Placing apps
 
 (ert-deftest erwm-test-app-placed-over-its-window ()

@@ -919,7 +919,9 @@ sequence, so erwm asks for one with manage_dirty."
   (y 0 :documentation "Top edge, in river's logical coordinates.")
   (width 0 :documentation "Width in logical pixels.")
   (height 0 :documentation "Height in logical pixels.")
-  (window nil :documentation "The `erwm--window' of its frame, or nil."))
+  (window nil :documentation "The `erwm--window' of its frame, or nil.")
+  (frame-requested nil
+                   :documentation "Non-nil while a new frame is on its way."))
 
 (defvar erwm--frame-token-count 0
   "Number of frame title tokens handed out, to keep them unique.")
@@ -940,7 +942,9 @@ sequence, so erwm asks for one with manage_dirty."
                       #'erwm--on-seat-removed))
 
 (defun erwm--manage-frames (connection)
-  "Show a frame of this Emacs on each output of CONNECTION, and focus it."
+  "Show a frame of this Emacs on each output of CONNECTION, and focus it.
+Frames come and go with outputs, as in rau and reka (rau-be.el,
+src/lib.rs)."
   (maphash (lambda (_id window)
              (when (and (erwm--own-frame-p window)
                         (not (erwm--window-frame window)))
@@ -949,16 +953,52 @@ sequence, so erwm asks for one with manage_dirty."
   (maphash (lambda (_id output)
              (erwm--place-frame connection output))
            (erwm--connection-outputs connection))
+  (erwm--retire-frames connection)
   (erwm--focus-frame connection))
 
 (defun erwm--place-frame (connection output)
-  "Show a frame over OUTPUT on CONNECTION, at the bottom of the stack."
-  (when-let* ((window (erwm--output-frame-window connection output)))
-    (when (erwm--place-window window (erwm--output-x output)
-                              (erwm--output-y output)
-                              (erwm--output-width output)
-                              (erwm--output-height output))
-      (erwm--send connection (erwm--window-node-id window) 'place-bottom))))
+  "Show a frame over OUTPUT on CONNECTION, at the bottom of the stack.
+When no frame is free for OUTPUT, ask for a new one."
+  (let ((window (erwm--output-frame-window connection output)))
+    (cond (window
+           (when (erwm--place-window window (erwm--output-x output)
+                                     (erwm--output-y output)
+                                     (erwm--output-width output)
+                                     (erwm--output-height output))
+             (erwm--send connection (erwm--window-node-id window)
+                         'place-bottom)))
+          ((not (erwm--output-frame-requested output))
+           (setf (erwm--output-frame-requested output) t)
+           (run-at-time 0 nil #'erwm--make-frame connection)))))
+
+(defun erwm--make-frame (connection)
+  "Make a frame for an output on CONNECTION that has none.
+A timer runs this outside the manage sequence, so `make-frame' and its
+hooks never keep river waiting.  A toplevel frame does not wait for its
+first configure in this Emacs, it only holds back drawing
+\(pwaylterm.c), so this cannot block on river."
+  (let* ((token (erwm--next-frame-token))
+         (frame (make-frame (list (cons 'title token) (cons 'erwm-made t)))))
+    (puthash token (cons frame nil)
+             (erwm--connection-frame-tokens connection))))
+
+(defun erwm--retire-frames (connection)
+  "Delete each frame erwm made on CONNECTION that no output shows.
+Frames the user had before erwm started are never deleted, and the
+last frame, which Emacs needs, is kept.  A timer deletes outside the
+manage sequence."
+  (let ((shown (cl-loop for output being the hash-values
+                        of (erwm--connection-outputs connection)
+                        collect (erwm--output-window output))))
+    (maphash (lambda (_id window)
+               (let ((frame (erwm--window-frame window)))
+                 (when (and frame (not (memq window shown))
+                            (frame-live-p frame)
+                            (frame-parameter frame 'erwm-made)
+                            (cdr (erwm--emacs-frames)))
+                   (setf (erwm--window-frame window) nil)
+                   (run-at-time 0 nil #'delete-frame frame t))))
+             (erwm--connection-windows connection))))
 
 (defun erwm--place-window (window x y width height)
   "Give WINDOW the box at X Y of WIDTH and HEIGHT, and show it.
@@ -991,7 +1031,9 @@ window that no output shows yet."
     (unless (and window (eq window (erwm--find-window
                                     connection (erwm--window-id window))))
       (setq window (erwm--free-frame-window connection))
-      (setf (erwm--output-window output) window))
+      (setf (erwm--output-window output) window)
+      (when window
+        (setf (erwm--output-frame-requested output) nil)))
     window))
 
 (defun erwm--free-frame-window (connection)
@@ -1029,10 +1071,14 @@ focus_window is window management state (river_seat_v1.focus_window)."
 river reports a window's title, and the title is the only string an
 Emacs frame can choose: its app_id is always Emacs (pwaylfns.c)."
   (dolist (frame frames)
-    (let ((token (format "erwm-frame-%d" (cl-incf erwm--frame-token-count))))
+    (let ((token (erwm--next-frame-token)))
       (puthash token (cons frame (frame-parameter frame 'title))
                (erwm--connection-frame-tokens connection))
       (set-frame-parameter frame 'title token))))
+
+(defun erwm--next-frame-token ()
+  "Return a new frame title token."
+  (format "erwm-frame-%d" (cl-incf erwm--frame-token-count)))
 
 (defun erwm--link-frame (connection window)
   "Link WINDOW on CONNECTION to the frame whose title token it shows.
