@@ -1228,6 +1228,107 @@ and refuses a key that is not a string."
       (kill-buffer app)
       (kill-buffer plain))))
 
+(ert-deftest erwm-test-frame-under ()
+  "The frame under a float is the one on the output under its middle.
+When no output holds that point, the first output's frame is used."
+  (let ((connection (erwm--connection-create)))
+    (puthash 1 (erwm--output-create :x 0 :y 0 :width 1000 :height 800
+                                    :window (erwm--window-create
+                                             :frame 'left))
+             (erwm--connection-outputs connection))
+    (puthash 2 (erwm--output-create :x 1000 :y 0 :width 1000 :height 800
+                                    :window (erwm--window-create
+                                             :frame 'right))
+             (erwm--connection-outputs connection))
+    (should (eq (erwm--frame-under connection '(1200 100 300 200)) 'right))
+    (should (eq (erwm--frame-under connection '(850 100 300 200)) 'right))
+    (should (eq (erwm--frame-under connection '(700 100 300 200)) 'left))
+    (should (eq (erwm--frame-under connection '(-900 100 300 200)) 'left))
+    (should-not (erwm--frame-under (erwm--connection-create)
+                                   '(0 0 10 10)))))
+
+(defmacro erwm-test--with-toggle (floated &rest body)
+  "Run BODY with erwm running on a fake connection with one output.
+`erwm-display-buffer-floating' pushes (BUFFER . ALIST) onto the list
+FLOATED and shows the buffer in the selected window, and
+`delete-frame' pushes the frame onto FLOATED.  The selected window
+and frame get back their buffer and parameters."
+  (declare (indent 1))
+  `(let* ((window (selected-window))
+          (old-buffer (window-buffer window))
+          (erwm--connection (erwm--connection-create)))
+     (puthash 1 (erwm--output-create :width 1280 :height 720
+                                     :window (erwm--window-create
+                                              :frame (selected-frame)))
+              (erwm--connection-outputs erwm--connection))
+     (unwind-protect
+         (cl-letf (((symbol-function 'erwm-display-buffer-floating)
+                    (lambda (buffer alist)
+                      (push (cons buffer alist) ,floated)
+                      (set-window-buffer window buffer)
+                      window))
+                   ((symbol-function 'delete-frame)
+                    (lambda (frame &rest _) (push frame ,floated))))
+           ,@body)
+       (set-frame-parameter nil 'erwm-floating nil)
+       (set-window-buffer window old-buffer))))
+
+(ert-deftest erwm-test-floating-toggle-floats ()
+  "Toggling a tiled app floats it at its size; other buffers at the default.
+The buffer leaves its tiled windows first."
+  (let ((floated nil)
+        (app (generate-new-buffer "video - mpv"))
+        (plain (generate-new-buffer "notes")))
+    (with-current-buffer app
+      (setq erwm--app (erwm--window-create :box '(5 6 300 200))))
+    (unwind-protect
+        (erwm-test--with-toggle floated
+          (cl-letf (((symbol-function 'replace-buffer-in-windows)
+                     (lambda (buffer) (push (list 'replaced buffer) floated))))
+            (dolist (buffer (list app plain))
+              (set-window-buffer (selected-window) buffer)
+              (with-current-buffer buffer
+                (erwm-floating-toggle))))
+          (should (equal (reverse floated)
+                         `((replaced ,app) (,app (erwm-size . (300 . 200)))
+                           (replaced ,plain) (,plain)))))
+      (kill-buffer app)
+      (kill-buffer plain))))
+
+(ert-deftest erwm-test-floating-toggle-keeps-buffer-when-float-fails ()
+  "When the buffer cannot float, it comes back to the selected window.
+The command then says why."
+  (let ((floated nil)
+        (buffer (generate-new-buffer "notes")))
+    (unwind-protect
+        (erwm-test--with-toggle floated
+          (cl-letf (((symbol-function 'erwm-display-buffer-floating)
+                     #'ignore))
+            (set-window-buffer (selected-window) buffer)
+            (with-current-buffer buffer
+              (should-error (erwm-floating-toggle) :type 'user-error))
+            (should (eq (window-buffer (selected-window)) buffer))))
+      (kill-buffer buffer))))
+
+(ert-deftest erwm-test-floating-toggle-tiles ()
+  "Toggling a floating buffer shows it on the frame under it, then
+deletes the float.  Without erwm the command refuses."
+  (let ((floated nil)
+        (buffer (generate-new-buffer "notes")))
+    (unwind-protect
+        (progn
+          (let ((erwm--connection nil))
+            (should (equal (cadr (should-error (erwm-floating-toggle)
+                                               :type 'user-error))
+                           "erwm: Not running")))
+          (erwm-test--with-toggle floated
+            (set-frame-parameter nil 'erwm-floating '(10 20 300 200))
+            (with-current-buffer buffer
+              (erwm-floating-toggle))
+            (should (eq (window-buffer (selected-window)) buffer))
+            (should (equal floated (list (selected-frame))))))
+      (kill-buffer buffer))))
+
 (ert-deftest erwm-test-floating-frame-above-tiles ()
   "A floating frame goes in its box on top; its app goes just above it.
 A new floating frame takes the keyboard once.  It never shows an

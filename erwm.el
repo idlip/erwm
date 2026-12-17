@@ -1692,6 +1692,67 @@ the same way (ewm-display-buffer-floating)."
       window)))
 
 ;;;###autoload
+(defun erwm-floating-toggle ()
+  "Float the buffer of the selected window, or tile it again.
+A tiled buffer leaves its windows and floats; an app keeps the size it
+had.  A floating buffer goes to the selected window of the frame under
+it, and its floating frame goes away.  EXWM toggles in the same two
+directions (exwm-floating-toggle-floating).  Unlike EXWM, tiling uses
+`switch-to-buffer', not `display-buffer', so a `display-buffer-alist'
+rule that floats the app cannot float it again at once."
+  (interactive)
+  (unless erwm--connection
+    (user-error "erwm: Not running"))
+  (if (frame-parameter nil 'erwm-floating)
+      (erwm--tile-buffer (current-buffer))
+    (erwm--float-buffer (current-buffer))))
+
+(defun erwm--float-buffer (buffer)
+  "Take BUFFER out of its windows and show it in a floating frame.
+An app floats at the size it has now; any other buffer gets the
+default size of `erwm-display-buffer-floating'."
+  (let* ((app (buffer-local-value 'erwm--app buffer))
+         (box (and app (erwm--window-box app))))
+    (replace-buffer-in-windows buffer)
+    (unless (erwm-display-buffer-floating
+             buffer (and box `((erwm-size . (,(nth 2 box) . ,(nth 3 box))))))
+      (switch-to-buffer buffer)
+      (user-error "erwm: No output to float on"))))
+
+(defun erwm--tile-buffer (buffer)
+  "Show BUFFER in the frame under its floating frame, and delete the float.
+The float's frame is the selected one."
+  (let* ((float (selected-frame))
+         (frame (or (erwm--frame-under erwm--connection
+                                       (frame-parameter float 'erwm-floating))
+                    (user-error "erwm: No output frame to tile on"))))
+    (select-window (frame-selected-window frame))
+    (switch-to-buffer buffer)
+    (delete-frame float)))
+
+(defun erwm--frame-under (connection box)
+  "Return the frame an output of CONNECTION shows under the middle of BOX.
+BOX is (X Y WIDTH HEIGHT).  When no output holds that point, return
+the frame of the first output that shows one."
+  (let ((x (+ (nth 0 box) (/ (nth 2 box) 2)))
+        (y (+ (nth 1 box) (/ (nth 3 box) 2)))
+        (first nil))
+    (or (cl-loop for output being the hash-values
+                 of (erwm--connection-outputs connection)
+                 for window = (erwm--output-window output)
+                 when window
+                 do (setq first (or first (erwm--window-frame window)))
+                 when (and window
+                           (<= (erwm--output-x output) x)
+                           (< x (+ (erwm--output-x output)
+                                   (erwm--output-width output)))
+                           (<= (erwm--output-y output) y)
+                           (< y (+ (erwm--output-y output)
+                                   (erwm--output-height output))))
+                 return (erwm--window-frame window))
+        first)))
+
+;;;###autoload
 (cl-defun erwm-app-match (&key app-id title)
   "Return a `display-buffer-alist' condition for the app APP-ID with TITLE.
 APP-ID and TITLE are exact strings; one left out matches any.  The
