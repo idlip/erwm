@@ -1160,17 +1160,26 @@ gives nil.  Keysym values from xkbcommon-keysyms.h."
                    (cons key expected)))))
 
 (ert-deftest erwm-test-global-keys ()
-  "The first key of each sequence in `erwm-mode-map' is a global key.
-Meta keys count too, though Emacs keeps them under ESC.  A key unset
-to nil does not."
+  "The first key of each sequence in the map and the option is global.
+The map is `erwm-mode-map', the option `erwm-emacs-keys'.  Meta keys
+of the map count too, though Emacs keeps them under ESC.  A key unset
+to nil does not.  A key in both places comes once."
   (let ((erwm-mode-map (define-keymap "s-d" #'ignore "M-x" #'ignore
-                         "C-c a" #'ignore "s-q" #'ignore)))
+                         "C-c a" #'ignore "s-q" #'ignore))
+        (erwm-emacs-keys '("C-x" "M-x" "C-c b")))
     (keymap-unset erwm-mode-map "s-q")
     (should (equal (sort (mapcar (lambda (event)
                                    (key-description (vector event)))
                                  (erwm--global-keys))
                          #'string<)
-                   '("C-c" "M-x" "s-d")))))
+                   '("C-c" "C-x" "M-x" "s-d")))))
+
+(ert-deftest erwm-test-default-emacs-keys-reach-emacs ()
+  "Each default key of `erwm-emacs-keys' is a key river can send."
+  (let ((erwm-mode-map (make-sparse-keymap)))
+    (should (equal (mapcar #'erwm--river-key (erwm--global-keys))
+                   '((#x78 . 4) (#x68 . 4) (#x78 . 8) (#x3a . 8)
+                     (#x26 . 8))))))
 
 (defun erwm-test--key-bindings (compositor connection)
   "Return (ID KEYSYM MODIFIERS) of each binding COMPOSITOR got on CONNECTION.
@@ -1187,6 +1196,7 @@ A pressed key goes to the end of `unread-command-events'.  A key river
 cannot send gives a warning.  A removed seat's bindings are destroyed."
   (let ((erwm-mode-map (define-keymap "s-d" #'ignore "M-x" #'ignore
                          "H-a" #'ignore))
+        (erwm-emacs-keys nil)
         (unread-command-events (list ?a))
         (warnings nil))
     (cl-letf (((symbol-function 'display-warning)
@@ -1209,8 +1219,8 @@ cannot send gives a warning.  A removed seat's bindings are destroyed."
                         compositor (car binding) 'river-xkb-binding-v1
                         'enable)))
              (should (equal warnings
-                            '("H-a in erwm-mode-map works only while Emacs \
-has the keyboard: river has no key for it")))
+                            '("H-a works only while Emacs has the \
+keyboard: river has no key for it")))
              (erwm-test--send-event compositor (car (nth 1 bindings))
                                     'river-xkb-binding-v1 'pressed)
              (erwm-test--wait (lambda () (cdr unread-command-events)))
@@ -1235,6 +1245,7 @@ has the keyboard: river has no key for it")))
 A prefix argument or a key still waiting keeps them with the frame.
 Then a manage sequence gives them back to the app."
   (let ((erwm-mode-map (define-keymap "C-x" #'ignore))
+        (erwm-emacs-keys nil)
         (unread-command-events nil)
         (old-title (frame-parameter (selected-frame) 'title)))
     (unwind-protect
@@ -1298,7 +1309,8 @@ Then a manage sequence gives them back to the app."
   "A binding whose seat goes before the next manage sequence is not enabled.
 erwm destroyed it already, and river ends the connection on a request
 to a destroyed object."
-  (let ((erwm-mode-map (define-keymap "s-d" #'ignore)))
+  (let ((erwm-mode-map (define-keymap "s-d" #'ignore))
+        (erwm-emacs-keys nil))
     (erwm-test--with-fake-compositor
      (lambda (connection compositor)
        (let ((manager (erwm-test--manager connection))

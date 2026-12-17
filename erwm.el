@@ -1312,17 +1312,18 @@ window in the manage sequence that comes next."
 
 ;;;; Global keys
 
-;; The keys of `erwm-mode-map' reach Emacs even while an app has the
-;; keyboard.  erwm asks river for a key binding for each one
-;; (river-xkb-bindings-v1.xml).  river then sends such a key to erwm
-;; instead of to the focused window, the Emacs frame included, and erwm
-;; hands it to Emacs's command loop.  rau binds its keys the same way
-;; (rau-bind-keys in rau.el), and EXWM grabs its global prefix keys
-;; from X (exwm-input--grab-global-prefix-keys).  Uses: Outputs and
-;; frames.
+;; The keys of `erwm-mode-map' and `erwm-emacs-keys' reach Emacs even
+;; while an app has the keyboard.  erwm asks river for a key binding
+;; for each one (river-xkb-bindings-v1.xml).  river then sends such a
+;; key to erwm instead of to the focused window, the Emacs frame
+;; included, and erwm hands it to Emacs's command loop.  rau binds its
+;; keys the same way (rau-bind-keys in rau.el), and EXWM grabs its
+;; global prefix keys from X (exwm-input--grab-global-prefix-keys).
+;; Uses: Outputs and frames.
 
-;; Defined by `defvar-keymap' in the Commands section.
+;; Defined in the Commands section, with the user's options.
 (defvar erwm-mode-map)
+(defvar erwm-emacs-keys)
 
 (defconst erwm--modifier-bits '((shift . 1) (control . 4) (meta . 8)
                                 (super . 64))
@@ -1362,12 +1363,15 @@ same kind (rau--xkb-keysym-alist in rau.el).")
                       #'erwm--on-key-pressed))
 
 (defun erwm--global-keys ()
-  "Return the first event of each key sequence in `erwm-mode-map'.
-Emacs keeps a Meta key under the ESC prefix (`meta-prefix-char'),
-so erwm makes those Meta keys again, as
-ewm--mode-map-entries in EWM does.  A key bound to nil is left out:
+  "Return the first event of each key in `erwm-emacs-keys' and the map.
+The map is `erwm-mode-map'.  Each event comes once, because river may
+send one press to two bindings of the same key
+\(river_xkb_binding_v1).  Emacs keeps a Meta key of a keymap under the
+ESC prefix (`meta-prefix-char'), so erwm makes those Meta keys again,
+as ewm--mode-map-entries in EWM does.  A key bound to nil is left out:
 `keymap-unset' leaves such an entry behind."
-  (let ((events nil))
+  (let ((events (mapcar (lambda (key) (aref (key-parse key) 0))
+                        (reverse erwm-emacs-keys))))
     (map-keymap
      (lambda (event binding)
        (if (and (eq event meta-prefix-char) (keymapp binding))
@@ -1379,7 +1383,7 @@ ewm--mode-map-entries in EWM does.  A key bound to nil is left out:
          (when binding
            (push event events))))
      erwm-mode-map)
-    (nreverse events)))
+    (delete-dups (nreverse events))))
 
 (defun erwm--river-key (event)
   "Return (KEYSYM . MODIFIERS) that river matches for the Emacs key EVENT.
@@ -1430,8 +1434,8 @@ bindings, because enable is window management state."
     (let ((key (erwm--river-key event)))
       (if (not key)
           (display-warning
-           'erwm (format "%s in erwm-mode-map works only while Emacs has \
-the keyboard: river has no key for it"
+           'erwm (format "%s works only while Emacs has the keyboard: \
+river has no key for it"
                          (key-description (vector event))))
         (let ((id (erwm--send connection
                               (erwm--connection-xkb-bindings connection)
@@ -1506,7 +1510,19 @@ prefix argument."
   :prefix "erwm-")
 
 (defvar-keymap erwm-mode-map
-  :doc "Keys of `erwm-mode'.")
+  :doc "Keys of `erwm-mode'.
+Each key here reaches Emacs even while an app has the keyboard.")
+
+(defcustom erwm-emacs-keys '("C-x" "C-h" "M-x" "M-:" "M-&")
+  "Keys that reach Emacs from any app, with their usual Emacs meaning.
+Only the first key of each sequence counts: river sends it to Emacs,
+and Emacs reads the rest itself.  Bind erwm's own commands in
+`erwm-mode-map' instead.  A change takes effect at the next start of
+`erwm-mode'.  EXWM has the same option (exwm-input-prefix-keys), and
+so does reka (reka-intercept-prefixes)."
+  :type '(repeat key)
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
 
 ;;;###autoload
 (define-minor-mode erwm-mode
