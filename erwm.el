@@ -910,6 +910,9 @@ kills it later.  rau and EXWM keep the buffer the same way."
              nil)
     t))
 
+;; Defined by `define-minor-mode' in the Commands section.
+(defvar erwm-mode)
+
 (defun erwm--end-session (connection)
   "Forget the erwm session on CONNECTION, which has closed.
 Stop following Emacs windows, and kill the app buffers: erwm no longer
@@ -919,7 +922,9 @@ inside `erwm--disconnect': `delete-process' runs the sentinel at once
 \(status_notify in process.c)."
   (when (eq connection erwm--connection)
     (remove-hook 'window-state-change-functions #'erwm--on-window-change)
-    (setq erwm--connection nil))
+    (setq erwm--connection nil)
+    (when erwm-mode
+      (erwm-mode -1)))
   (maphash (lambda (_id window)
              (let ((buffer (erwm--window-buffer window)))
                (when (buffer-live-p buffer)
@@ -1246,6 +1251,37 @@ always 1 here (pwaylfns.c, frame.h)."
   (when (erwm--window-box window)
     (erwm--send connection (erwm--window-id window) 'hide)
     (setf (erwm--window-box window) nil)))
+
+;;;; Commands
+
+;; The user starts erwm with `erwm-mode', as EWM's ewm-mode did; loading
+;; erwm changes nothing.  The mode's hook is the place to start
+;; background programs with the session.  Uses: Window management.
+
+(defgroup erwm nil
+  "Emacs as the window manager of the river compositor."
+  :group 'environment
+  :prefix "erwm-")
+
+(defvar-keymap erwm-mode-map
+  :doc "Keys of `erwm-mode'.")
+
+;;;###autoload
+(define-minor-mode erwm-mode
+  "Make Emacs the window manager of the river compositor it runs in.
+River must be running and WAYLAND_DISPLAY must name its socket.  When
+river refuses, or when the connection is lost later, the mode turns
+itself off with a message that says why."
+  :global t
+  :group 'erwm
+  :keymap erwm-mode-map
+  (if erwm-mode
+      (condition-case error
+          (erwm--start)
+        (error (setq erwm-mode nil)
+               (signal (car error) (cdr error))))
+    (when erwm--connection
+      (erwm--stop erwm--connection))))
 
 (provide 'erwm)
 ;;; erwm.el ends here

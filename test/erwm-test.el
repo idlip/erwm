@@ -493,6 +493,33 @@ The next event still reaches its listener."
                       (list '(1 1) '(1 0) '(2 0) '(1 0)
                             (list manager 0) '(1 0) (list manager 1))))))))
 
+(ert-deftest erwm-test-mode-starts-and-stops ()
+  "`erwm-mode' starts erwm on river and stops it again.
+It turns itself off when the start fails or river goes away."
+  (cl-letf (((symbol-function 'display-warning) #'ignore))
+    (dolist (case '(stop lost))
+      (erwm-test--with-fake-server
+       (erwm-test--fake-river)
+       (lambda (socket compositor)
+         (let ((process-environment (cons (concat "WAYLAND_DISPLAY=" socket)
+                                          process-environment)))
+           (erwm-mode 1)
+           (should erwm-mode)
+           (should erwm--connection)
+           (if (eq case 'stop)
+               (erwm-mode -1)
+             (delete-process (funcall compositor))
+             (erwm-test--wait (lambda () (not erwm-mode))))
+           (should-not erwm-mode)
+           (should-not erwm--connection)))))
+    (erwm-test--with-fake-server
+     (erwm-test--fake-river 'no-manager)
+     (lambda (socket _compositor)
+       (let ((process-environment (cons (concat "WAYLAND_DISPLAY=" socket)
+                                        process-environment)))
+         (should-error (erwm-mode 1))
+         (should-not erwm-mode))))))
+
 (ert-deftest erwm-test-start-fails-cleanly ()
   "A failed start signals an error and leaves no connection behind.
 It fails when river offers no window manager global, and when another
