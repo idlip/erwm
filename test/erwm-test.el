@@ -231,8 +231,8 @@ The opcode and the argument types come from the protocol table."
 
 (defun erwm-test--fake-river (&optional mode)
   "Return a RESPOND function that answers like river.
-It answers sync, offers river_window_manager_v1, and answers stop with
-finished.  MODE `unavailable' answers bind with unavailable, as river
+It answers sync, offers river_window_manager_v1 and
+river_xkb_bindings_v1, and answers stop with finished.  MODE `unavailable' answers bind with unavailable, as river
 does when another window manager runs; MODE `no-manager' offers no
 global at all."
   (let ((objects (list (cons 1 'wl-display))))
@@ -251,10 +251,14 @@ global at all."
            (push (cons (car arguments) 'wl-registry) objects)
            (unless (eq mode 'no-manager)
              (erwm-test--send-event process (car arguments) 'wl-registry
-                                    'global 7 "river_window_manager_v1" 6)))
+                                    'global 7 "river_window_manager_v1" 6)
+             (erwm-test--send-event process (car arguments) 'wl-registry
+                                    'global 8 "river_xkb_bindings_v1" 3)))
           ('bind
-           (push (cons (nth 3 arguments) 'river-window-manager-v1) objects)
-           (when (eq mode 'unavailable)
+           (push (cons (nth 3 arguments) (erwm--wire-symbol (nth 1 arguments)))
+                 objects)
+           (when (and (eq mode 'unavailable)
+                      (equal (nth 1 arguments) "river_window_manager_v1"))
              (erwm-test--send-event process (nth 3 arguments)
                                     'river-window-manager-v1 'unavailable)))
           ('stop
@@ -490,7 +494,7 @@ The next event still reaches its listener."
                           (member (list manager 1)
                                   (erwm-test--requests (funcall compositor)))))
        (should (equal (erwm-test--requests (funcall compositor))
-                      (list '(1 1) '(1 0) '(2 0) '(1 0)
+                      (list '(1 1) '(1 0) '(2 0) '(2 0) '(1 0)
                             (list manager 0) '(1 0) (list manager 1))))))))
 
 (ert-deftest erwm-test-mode-starts-and-stops ()
@@ -571,9 +575,12 @@ Return the manager's id."
   (let ((manager (erwm--send connection 2 'bind
                              7 "river_window_manager_v1" 6)))
     (setf (erwm--connection-manager connection) manager)
+    (setf (erwm--connection-xkb-bindings connection)
+          (erwm--send connection 2 'bind 8 "river_xkb_bindings_v1" 3))
     (erwm--add-manager-listeners connection)
     (erwm--add-app-listeners connection)
     (erwm--add-output-listeners connection)
+    (erwm--add-key-listeners connection)
     manager))
 
 (defun erwm-test--opcode (interface request)
@@ -1132,6 +1139,113 @@ A click on an app selects the Emacs window that shows it."
        (erwm--on-window-change (selected-frame))
        (erwm-test--wait (lambda ()
                           (member dirty (erwm-test--requests compositor))))))))
+
+;;; Global keys
+
+(ert-deftest erwm-test-river-key ()
+  "An Emacs key becomes the keysym and modifier mask river matches.
+TAB, RET, ESC and DEL are keys of their own.  A key river cannot send
+gives nil.  Keysym values from xkbcommon-keysyms.h."
+  (pcase-dolist (`(,key ,expected)
+                 '(("C-x" (#x78 . 4)) ("M-x" (#x78 . 8)) ("s-N" (#x6e . 65))
+                   ("s-!" (#x21 . 64)) ("M-TAB" (#xff09 . 8))
+                   ("s-RET" (#xff0d . 64)) ("DEL" (#xff08 . 0))
+                   ("C-s-<left>" (#xff51 . 68)) ("<f5>" (#xffc2 . 0))
+                   ("<XF86AudioRaiseVolume>" (#x1008ff13 . 0))
+                   ("é" (#xe9 . 0)) ("s-ф" (#x1000444 . 64))
+                   ("H-a" nil) ("s-<mouse-1>" nil) ("<no-such-key>" nil)))
+    (should (equal (cons key (erwm--river-key (aref (key-parse key) 0)))
+                   (cons key expected)))))
+
+(ert-deftest erwm-test-global-keys ()
+  "The first key of each sequence in `erwm-mode-map' is a global key.
+Meta keys count too, though Emacs keeps them under ESC.  A key unset
+to nil does not."
+  (let ((erwm-mode-map (define-keymap "s-d" #'ignore "M-x" #'ignore
+                         "C-c a" #'ignore "s-q" #'ignore)))
+    (keymap-unset erwm-mode-map "s-q")
+    (should (equal (sort (mapcar (lambda (event)
+                                   (key-description (vector event)))
+                                 (erwm--global-keys))
+                         #'string<)
+                   '("C-c" "M-x" "s-d")))))
+
+(defun erwm-test--key-bindings (compositor connection)
+  "Return (ID KEYSYM MODIFIERS) of each binding COMPOSITOR got on CONNECTION.
+The list is sorted by keysym."
+  (sort (mapcar (lambda (arguments) (cdr arguments))
+                (erwm-test--request-arguments
+                 compositor (erwm--connection-xkb-bindings connection)
+                 'river-xkb-bindings-v1 'get-xkb-binding))
+        (lambda (a b) (< (nth 1 a) (nth 1 b)))))
+
+(ert-deftest erwm-test-global-keys-reach-emacs ()
+  "Each global key gets a river binding per seat, enabled when managing.
+A pressed key goes to the end of `unread-command-events'.  A key river
+cannot send gives a warning.  A removed seat's bindings are destroyed."
+  (let ((erwm-mode-map (define-keymap "s-d" #'ignore "M-x" #'ignore
+                         "H-a" #'ignore))
+        (unread-command-events (list ?a))
+        (warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings))))
+      (erwm-test--with-fake-compositor
+       (lambda (connection compositor)
+         (let ((manager (erwm-test--manager connection))
+               (seat #xff000001))
+           (erwm-test--send-event compositor manager 'river-window-manager-v1
+                                  'seat seat)
+           (erwm-test--send-event compositor manager 'river-window-manager-v1
+                                  'manage-start)
+           (erwm-test--wait (lambda ()
+                              (member (list manager 2)
+                                      (erwm-test--requests compositor))))
+           (let ((bindings (erwm-test--key-bindings compositor connection)))
+             (should (equal (mapcar #'cdr bindings) '((#x64 64) (#x78 8))))
+             (dolist (binding bindings)
+               (should (erwm-test--request-arguments
+                        compositor (car binding) 'river-xkb-binding-v1
+                        'enable)))
+             (should (equal warnings
+                            '("H-a in erwm-mode-map works only while Emacs \
+has the keyboard: river has no key for it")))
+             (erwm-test--send-event compositor (car (nth 1 bindings))
+                                    'river-xkb-binding-v1 'pressed)
+             (erwm-test--wait (lambda () (cdr unread-command-events)))
+             (should (equal unread-command-events (list ?a (cons t ?\M-x))))
+             (erwm-test--send-event compositor seat 'river-seat-v1 'removed)
+             (dolist (binding bindings)
+               (erwm-test--wait (lambda ()
+                                  (erwm-test--request-arguments
+                                   compositor (car binding)
+                                   'river-xkb-binding-v1 'destroy))))
+             (should (zerop (hash-table-count
+                             (erwm--connection-keys connection)))))))))))
+
+(ert-deftest erwm-test-keys-of-removed-seat-never-enabled ()
+  "A binding whose seat goes before the next manage sequence is not enabled.
+erwm destroyed it already, and river ends the connection on a request
+to a destroyed object."
+  (let ((erwm-mode-map (define-keymap "s-d" #'ignore)))
+    (erwm-test--with-fake-compositor
+     (lambda (connection compositor)
+       (let ((manager (erwm-test--manager connection))
+             (seat #xff000001))
+         (erwm-test--send-event compositor manager 'river-window-manager-v1
+                                'seat seat)
+         (erwm-test--send-event compositor seat 'river-seat-v1 'removed)
+         (erwm-test--send-event compositor manager 'river-window-manager-v1
+                                'manage-start)
+         (erwm-test--wait (lambda ()
+                            (member (list manager 2)
+                                    (erwm-test--requests compositor))))
+         (let ((binding (car (car (erwm-test--key-bindings compositor
+                                                           connection)))))
+           (should (erwm-test--request-arguments
+                    compositor binding 'river-xkb-binding-v1 'destroy))
+           (should-not (erwm-test--request-arguments
+                        compositor binding 'river-xkb-binding-v1
+                        'enable))))))))
 
 (provide 'erwm-test)
 ;;; erwm-test.el ends here

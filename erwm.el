@@ -52,6 +52,9 @@
 ;; URL https://github.com/thkoch2001/rau
 ;;
 ;; wayland.xml and the river XML: protocol/ in this repository.
+;;
+;; xkbcommon-keysyms.h: the keysym values of libxkbcommon 1.13.2, the
+;; version in nixpkgs.
 
 ;;; Code:
 
@@ -261,6 +264,10 @@ its interface: erwm keeps window data in its own tables."
   (outputs (make-hash-table)
            :documentation "The `erwm--output' of each river output, by id.")
   (seats nil :documentation "Ids of the river_seat_v1 objects.")
+  (xkb-bindings nil :documentation "Id of the river_xkb_bindings_v1 object.")
+  (keys (make-hash-table)
+        :documentation "(SEAT . EVENT) of each river_xkb_binding_v1, by id.")
+  (new-keys nil :documentation "Ids of key bindings not enabled yet.")
   (focused nil :documentation "The `erwm--window' that has keyboard focus.")
   (frame-tokens (make-hash-table :test #'equal)
                 :documentation "(FRAME . OLD-TITLE) of each title token.")
@@ -652,7 +659,8 @@ return as soon as data comes: Info node `(elisp)Accepting Output'."
 (defvar erwm--manage-functions (list #'erwm--manage-frames
                                      #'erwm--manage-apps
                                      #'erwm--manage-placement
-                                     #'erwm--manage-focus)
+                                     #'erwm--manage-focus
+                                     #'erwm--manage-keys)
   "Functions to call with the connection in each manage sequence.
 They may change window management state and rendering state.  When
 one fails, erwm still finishes the sequence.")
@@ -676,9 +684,12 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (erwm--add-manager-listeners connection)
           (erwm--add-app-listeners connection)
           (erwm--add-output-listeners connection)
+          (erwm--add-key-listeners connection)
           (erwm--tag-frames connection (erwm--emacs-frames))
           (setf (erwm--connection-manager connection)
                 (erwm--bind connection 'river-window-manager-v1))
+          (setf (erwm--connection-xkb-bindings connection)
+                (erwm--bind connection 'river-xkb-bindings-v1))
           (erwm--roundtrip connection erwm--answer-seconds)
           (setq erwm--connection connection)
           (add-hook 'window-state-change-functions #'erwm--on-window-change)
@@ -1160,14 +1171,16 @@ Then give the frame its own title back."
   (erwm--destroy-object connection id))
 
 (defun erwm--on-seat (connection _manager id)
-  "Keep the new seat ID on CONNECTION, and focus again on it."
+  "Keep the new seat ID on CONNECTION, focus again, and bind its keys."
   (push id (erwm--connection-seats connection))
-  (setf (erwm--connection-focused connection) nil))
+  (setf (erwm--connection-focused connection) nil)
+  (erwm--bind-keys connection id))
 
 (defun erwm--on-seat-removed (connection id)
-  "Forget the seat ID on CONNECTION and destroy it."
+  "Forget the seat ID on CONNECTION and destroy it with its keys."
   (setf (erwm--connection-seats connection)
         (delq id (erwm--connection-seats connection)))
+  (erwm--unbind-keys connection id)
   (erwm--destroy-object connection id))
 
 ;;;; Placing apps
@@ -1290,6 +1303,165 @@ window in the manage sequence that comes next."
   (when (erwm--window-box window)
     (erwm--send connection (erwm--window-id window) 'hide)
     (setf (erwm--window-box window) nil)))
+
+;;;; Global keys
+
+;; The keys of `erwm-mode-map' reach Emacs even while an app has the
+;; keyboard.  erwm asks river for a key binding for each one
+;; (river-xkb-bindings-v1.xml).  river then sends such a key to erwm
+;; instead of to the focused window, the Emacs frame included, and erwm
+;; hands it to Emacs's command loop.  rau binds its keys the same way
+;; (rau-bind-keys in rau.el), and EXWM grabs its global prefix keys
+;; from X (exwm-input--grab-global-prefix-keys).  Uses: Outputs and
+;; frames.
+
+;; Defined by `defvar-keymap' in the Commands section.
+(defvar erwm-mode-map)
+
+(defconst erwm--modifier-bits '((shift . 1) (control . 4) (meta . 8)
+                                (super . 64))
+  "River's bit for each modifier this Emacs reads from the keyboard.
+The bits are river_seat_v1.modifiers.  This Emacs reads Alt as meta
+and Logo as super, and never makes hyper or alt
+\(pwayl_keyboard_modifiers in pwaylterm.c).")
+
+(defconst erwm--keysyms
+  (append '((?\t . #xff09) (?\r . #xff0d) (?\e . #xff1b) (?\d . #xff08)
+            (tab . #xff09) (return . #xff0d) (escape . #xff1b)
+            (backspace . #xff08) (delete . #xffff) (pause . #xff13)
+            (home . #xff50) (left . #xff51) (up . #xff52) (right . #xff53)
+            (down . #xff54) (prior . #xff55) (next . #xff56) (end . #xff57)
+            (print . #xff61) (insert . #xff63) (menu . #xff67)
+            (iso-lefttab . #xfe20)
+            (XF86MonBrightnessUp . #x1008ff02)
+            (XF86MonBrightnessDown . #x1008ff03)
+            (XF86AudioLowerVolume . #x1008ff11) (XF86AudioMute . #x1008ff12)
+            (XF86AudioRaiseVolume . #x1008ff13) (XF86AudioPlay . #x1008ff14)
+            (XF86AudioStop . #x1008ff15) (XF86AudioPrev . #x1008ff16)
+            (XF86AudioNext . #x1008ff17) (XF86AudioMicMute . #x1008ffb2))
+          (cl-loop for number from 1 to 35
+                   collect (cons (intern (format "f%d" number))
+                                 (+ #xffbd number))))
+  "The keysym of each key that is not a plain character in Emacs.
+TAB, RET, ESC and DEL are control characters in Emacs, but keys of
+their own on the keyboard.  The symbols are the names this Emacs gives
+the keys: lispy_function_keys in keyboard.c, and the xkb name for a
+vendor key such as XF86AudioMute (modify_event_symbol in keyboard.c).
+The values come from xkbcommon-keysyms.h.  rau keeps a table of the
+same kind (rau--xkb-keysym-alist in rau.el).")
+
+(defun erwm--add-key-listeners (connection)
+  "Listen on CONNECTION to the keys river sends to erwm."
+  (erwm--add-listener connection 'river-xkb-binding-v1 'pressed
+                      #'erwm--on-key-pressed))
+
+(defun erwm--global-keys ()
+  "Return the first event of each key sequence in `erwm-mode-map'.
+Emacs keeps a Meta key under the ESC prefix (`meta-prefix-char'),
+so erwm makes those Meta keys again, as
+ewm--mode-map-entries in EWM does.  A key bound to nil is left out:
+`keymap-unset' leaves such an entry behind."
+  (let ((events nil))
+    (map-keymap
+     (lambda (event binding)
+       (if (and (eq event meta-prefix-char) (keymapp binding))
+           (map-keymap (lambda (event binding)
+                         (when binding
+                           (push (event-apply-modifier event 'meta 27 "M-")
+                                 events)))
+                       binding)
+         (when binding
+           (push event events))))
+     erwm-mode-map)
+    (nreverse events)))
+
+(defun erwm--river-key (event)
+  "Return (KEYSYM . MODIFIERS) that river matches for the Emacs key EVENT.
+Return nil when river has no such key, as for a mouse event.
+`event-modifiers' comes first: it parses a symbol EVENT, which
+`event-basic-type' needs.  river matches both the keysym of the bare
+key and the one its modifiers make, so a key typed with Shift, such
+as an upper case letter or an exclamation mark, works as Emacs writes
+it (match in river/XkbBinding.zig).  rau--key-to-xkb in rau.el does
+this job for `kbd' strings."
+  (let* ((modifiers (event-modifiers event))
+         (character (and (integerp event) (logand event (1- ?\A-\0))))
+         (named (and character (assq character erwm--keysyms)))
+         (keysym (erwm--keysym (if named character
+                                 (event-basic-type event))))
+         (mask (erwm--modifier-mask (if named
+                                        (remq 'control modifiers)
+                                      modifiers))))
+    (and keysym mask (cons keysym mask))))
+
+(defun erwm--keysym (key)
+  "Return the keysym of KEY, a key without modifiers, or nil.
+A Latin-1 character is its own keysym, and any other character is its
+code point plus #x1000000 (xkbcommon-keysyms.h), as in
+rau--utf32-to-keysym of rau.el.  xkbcommon also has older keysyms for
+some characters, such as Cyrillic_a for U+0430; a keyboard layout that
+uses one of those does not match."
+  (or (alist-get key erwm--keysyms)
+      (and (characterp key)
+           (if (or (<= #x20 key #x7e) (<= #xa0 key #xff))
+               key
+             (+ key #x1000000)))))
+
+(defun erwm--modifier-mask (modifiers)
+  "Return river's modifier mask for the Emacs MODIFIERS, or nil.
+Return nil when one of them has no river bit."
+  (cl-loop for modifier in modifiers
+           for bit = (alist-get modifier erwm--modifier-bits)
+           unless bit return nil
+           sum bit))
+
+(defun erwm--bind-keys (connection seat)
+  "Ask river on CONNECTION for a binding of each global key on SEAT.
+A key that river cannot send gives a warning; it then works only
+while Emacs has the keyboard.  `erwm--manage-keys' enables the new
+bindings, because enable is window management state."
+  (dolist (event (erwm--global-keys))
+    (let ((key (erwm--river-key event)))
+      (if (not key)
+          (display-warning
+           'erwm (format "%s in erwm-mode-map works only while Emacs has \
+the keyboard: river has no key for it"
+                         (key-description (vector event))))
+        (let ((id (erwm--send connection
+                              (erwm--connection-xkb-bindings connection)
+                              'get-xkb-binding seat (car key) (cdr key))))
+          (puthash id (cons seat event) (erwm--connection-keys connection))
+          (push id (erwm--connection-new-keys connection)))))))
+
+(defun erwm--unbind-keys (connection seat)
+  "Destroy the key bindings of SEAT on CONNECTION, which river removed.
+river has made them inert.  They are erwm's ids, so river answers each
+destroy with delete_id, and `erwm--on-delete-id' frees the id."
+  (let ((keys (erwm--connection-keys connection)))
+    (maphash (lambda (id key)
+               (when (eq (car key) seat)
+                 (remhash id keys)
+                 (erwm--send connection id 'destroy)))
+             keys)))
+
+(defun erwm--manage-keys (connection)
+  "Enable the key bindings on CONNECTION that are not enabled yet.
+A binding whose seat went away before this manage sequence is gone
+from the table, and erwm destroyed it already."
+  (let ((keys (erwm--connection-keys connection)))
+    (dolist (id (erwm--connection-new-keys connection))
+      (when (gethash id keys)
+        (erwm--send connection id 'enable)))
+    (setf (erwm--connection-new-keys connection) nil)))
+
+(defun erwm--on-key-pressed (connection id)
+  "Hand the key of binding ID on CONNECTION to Emacs's command loop.
+The key goes to the end of `unread-command-events' with t, so Emacs
+records it as typed: Info node `(elisp)Event Input Misc'.  EXWM
+does the same (exwm-input--unread-event)."
+  (let ((event (cdr (gethash id (erwm--connection-keys connection)))))
+    (setq unread-command-events
+          (append unread-command-events (list (cons t event))))))
 
 ;;;; Commands
 
