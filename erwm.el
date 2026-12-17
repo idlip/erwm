@@ -790,7 +790,7 @@ The record owns these facts; the buffer of an app links back to it."
   (frame nil :documentation "The Emacs frame this window shows, or nil.")
   (node nil :documentation "Id of the window's river_node_v1, once asked.")
   (box nil :documentation "The (X Y WIDTH HEIGHT) erwm sent last, or nil.")
-  (told nil :documentation "Non-nil once erwm sent the capabilities."))
+  (told nil :documentation "Non-nil once erwm told it what it supports."))
 
 (defvar-local erwm--app nil
   "The `erwm--window' record of the app this buffer shows.")
@@ -824,7 +824,7 @@ the same part."
 This runs in a manage sequence, the only time river takes window
 management requests such as close (river_window_v1.close)."
   (maphash (lambda (_id window)
-             (erwm--tell-capabilities connection window)
+             (erwm--tell-window connection window)
              (when (erwm--window-close-requested window)
                (setf (erwm--window-close-requested window) nil)
                (erwm--send connection (erwm--window-id window) 'close))
@@ -838,14 +838,21 @@ management requests such as close (river_window_v1.close)."
 None yet: erwm ignores maximize, minimize, fullscreen and the window
 menu, so apps should not offer buttons for them.")
 
-(defun erwm--tell-capabilities (connection window)
-  "Tell the new WINDOW on CONNECTION which capabilities erwm supports.
-river tells every window that all of them work unless the window
+;; Defined in the Commands section, with the user's options.
+(defvar erwm-app-decorations)
+
+(defun erwm--tell-window (connection window)
+  "Tell the new WINDOW on CONNECTION once what erwm supports.
+river tells every window that all capabilities work unless the window
 manager says otherwise, and asks it to say so for each new window
-\(river_window_v1.set_capabilities)."
+\(river_window_v1.set_capabilities).  Unless `erwm-app-decorations'
+is non-nil, erwm also asks the window to draw no title bar or border
+of its own (river_window_v1.use_ssd); river then draws none either."
   (unless (erwm--window-told window)
-    (erwm--send connection (erwm--window-id window) 'set-capabilities
-                erwm--capabilities)
+    (let ((id (erwm--window-id window)))
+      (erwm--send connection id 'set-capabilities erwm--capabilities)
+      (unless erwm-app-decorations
+        (erwm--send connection id 'use-ssd)))
     (setf (erwm--window-told window) t)))
 
 (defun erwm--show-new-app (window)
@@ -1650,6 +1657,16 @@ and Emacs reads the rest itself.  Bind erwm's own commands in
 `erwm-mode'.  EXWM has the same option (exwm-input-prefix-keys), and
 so does reka (reka-intercept-prefixes)."
   :type '(repeat key)
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-app-decorations nil
+  "Non-nil lets apps draw their own title bars and borders.
+By default erwm asks each new app to draw none, and river draws none
+either, so an app shows only its content, as an Emacs window does.  An
+app that can only decorate itself keeps its decorations.  A change
+takes effect for windows that open after it."
+  :type 'boolean
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
 
