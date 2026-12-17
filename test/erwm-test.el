@@ -983,7 +983,7 @@ return at the end."
 
 (ert-deftest erwm-test-app-placed-over-its-window ()
   "An app covers the body of the Emacs window that shows its buffer.
-It is cut to the body and raised above the frames.  When no window
+It is cut to the body and goes just above its frame.  When no window
 shows its buffer it is hidden, and it shows again when one does."
   (let ((old-title (frame-parameter (selected-frame) 'title))
         (old-buffer (window-buffer (selected-window))))
@@ -1026,8 +1026,11 @@ shows its buffer it is hidden, and it shows again when one does."
                                compositor app 'river-window-v1
                                'set-clip-box)
                               (list (list 0 0 width height))))
-               (should (erwm-test--request-arguments
-                        compositor node 'river-node-v1 'place-top))
+               (should (equal (erwm-test--request-arguments
+                               compositor node 'river-node-v1 'place-above)
+                              (list (list (erwm--window-node
+                                           (erwm--find-window
+                                            connection #xff000003))))))
                (set-window-buffer (selected-window) old-buffer)
                (erwm-test--send-event compositor manager
                                       'river-window-manager-v1 'manage-start)
@@ -1074,9 +1077,137 @@ shows its buffer it is hidden, and it shows again when one does."
                        ((symbol-function 'window-body-pixel-edges)
                         (lambda (&rest _) '(1 1 6 6))))
                (should (equal (erwm--app-box
-                               connection
-                               (erwm--find-window connection app))
+                               (selected-window)
+                               (erwm--find-window connection #xff000003))
                               '(100 50 3 3)))))))
+      (set-frame-parameter (selected-frame) 'title old-title)
+      (erwm-test--kill-app-buffers)
+      (set-window-buffer (selected-window) old-buffer))))
+
+;;; Floating frames
+
+(ert-deftest erwm-test-floating-box ()
+  "A floating frame holds its app's size plus its decoration.
+Without a size the app gets half the output; without a position the
+frame is centered.  The frame is never larger than the output."
+  (let ((output (erwm--output-create :x 100 :y 50 :width 1000 :height 600))
+        (decoration '(10 . 30)))
+    (should (equal (erwm--floating-box output '(300 . 200) nil decoration)
+                   '(445 235 310 230)))
+    (should (equal (erwm--floating-box output nil nil decoration)
+                   '(345 185 510 330)))
+    (should (equal (erwm--floating-box output '(300 . 200) '(20 . 40)
+                                       decoration)
+                   '(120 90 310 230)))
+    (should (equal (erwm--floating-box output '(2000 . 2000) nil decoration)
+                   '(100 50 1000 600)))))
+
+(ert-deftest erwm-test-display-buffer-floating ()
+  "The floating action pops up a frame that goes away with its buffer.
+erwm's frame parameters win over `pop-up-frame-alist', the title
+token is kept to find the frame's river window, and the frame's box
+holds the app size.  Without erwm running the action declines."
+  (let* ((made nil)
+         (frame (selected-frame))
+         (window (selected-window))
+         (old-buffer (window-buffer window))
+         (buffer (generate-new-buffer "float"))
+         (connection (erwm--connection-create))
+         (pop-up-frame-alist '((minibuffer . t) (alpha . 90))))
+    (puthash 1 (erwm--output-create :x 100 :y 50 :width 1000 :height 600)
+             (erwm--connection-outputs connection))
+    (unwind-protect
+        (cl-letf (((symbol-function 'make-frame)
+                   (lambda (parameters) (push parameters made) frame))
+                  ((symbol-function 'erwm--frame-decoration)
+                   (lambda (_frame) '(10 . 30))))
+          (let ((erwm--connection nil))
+            (should-not (erwm-display-buffer-floating buffer nil))
+            (should-not made))
+          (let ((erwm--connection connection))
+            (should (eq (display-buffer buffer
+                                        '(erwm-display-buffer-floating
+                                          (erwm-size . (300 . 200))))
+                        window)))
+          (let* ((parameters (car made))
+                 (token (alist-get 'title parameters)))
+            (should (equal (cdr parameters)
+                           '((erwm-made . t) (minibuffer . nil)
+                             (tab-bar-lines . 0) (unsplittable . t)
+                             (alpha . 90))))
+            (should (equal (gethash token (erwm--connection-frame-tokens
+                                           connection))
+                           (cons frame nil))))
+          (should (window-dedicated-p window))
+          (should (equal (frame-parameter frame 'erwm-floating)
+                         '(445 235 310 230))))
+      (set-frame-parameter frame 'erwm-floating nil)
+      (set-window-dedicated-p window nil)
+      (set-window-buffer window old-buffer)
+      (kill-buffer buffer))))
+
+(ert-deftest erwm-test-floating-frame-above-tiles ()
+  "A floating frame goes in its box on top; its app goes just above it.
+A floating frame never shows an output, and erwm never retires it."
+  (let ((old-title (frame-parameter (selected-frame) 'title))
+        (old-buffer (window-buffer (selected-window)))
+        (made nil)
+        (deleted nil))
+    (set-frame-parameter (selected-frame) 'erwm-floating '(10 20 300 200))
+    (set-frame-parameter (selected-frame) 'erwm-made t)
+    (unwind-protect
+        (cl-letf (((symbol-function 'make-frame)
+                   (lambda (parameters) (push parameters made) nil))
+                  ((symbol-function 'delete-frame)
+                   (lambda (frame &rest _) (push frame deleted)))
+                  ((symbol-function 'erwm--emacs-frames)
+                   (lambda () (list (selected-frame) 'other-frame))))
+          (erwm-test--with-fake-compositor
+           (lambda (connection compositor)
+             (let* ((manager (erwm-test--manager connection))
+                    (output #xff000001)
+                    (frame #xff000003)
+                    (app #xff000004))
+               (erwm-test--send-event compositor manager
+                                      'river-window-manager-v1 'output output)
+               (erwm-test--send-event compositor output 'river-output-v1
+                                      'dimensions 1280 720)
+               (erwm-test--announce-frame connection compositor manager frame)
+               (erwm-test--announce-window compositor manager app "foot"
+                                           "shell")
+               (erwm-test--wait (lambda ()
+                                  (erwm-test--request-arguments
+                                   compositor app 'river-window-v1
+                                   'set-clip-box)))
+               (let ((frame-node (erwm--window-node
+                                  (erwm--find-window connection frame)))
+                     (app-node (erwm--window-node
+                                (erwm--find-window connection app)))
+                     (edges (window-body-pixel-edges (selected-window))))
+                 (should (equal (erwm-test--request-arguments
+                                 compositor frame 'river-window-v1
+                                 'propose-dimensions)
+                                '((300 200))))
+                 (should (equal (erwm-test--request-arguments
+                                 compositor frame-node 'river-node-v1
+                                 'set-position)
+                                '((10 20))))
+                 (should (erwm-test--request-arguments
+                          compositor frame-node 'river-node-v1 'place-top))
+                 (should (equal (erwm-test--request-arguments
+                                 compositor app-node 'river-node-v1
+                                 'set-position)
+                                (list (list (+ 10 (nth 0 edges))
+                                            (+ 20 (nth 1 edges))))))
+                 (should (equal (erwm-test--request-arguments
+                                 compositor app-node 'river-node-v1
+                                 'place-above)
+                                (list (list frame-node)))))
+               (erwm-test--wait (lambda () made))
+               (accept-process-output nil 0.1)
+               (should-not deleted)))))
+      (set-frame-parameter (selected-frame) 'erwm-floating nil)
+      (set-frame-parameter (selected-frame) 'erwm-made nil)
       (set-frame-parameter (selected-frame) 'title old-title)
       (erwm-test--kill-app-buffers)
       (set-window-buffer (selected-window) old-buffer))))

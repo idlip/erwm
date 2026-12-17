@@ -968,9 +968,11 @@ sequence, so erwm asks for one with manage_dirty."
 ;; hide the apps.  erwm knows a frame's window by the pid of this
 ;; Emacs plus a title token it gives the frame before river announces
 ;; it; rau matches a title prefix (rau-be.el), reka the pid
-;; (src/lib.rs).  Child frames and tooltips are popups or subsurfaces
-;; in this Emacs (pwaylfns.c), never river windows.  Uses: App
-;; buffers.
+;; (src/lib.rs).  A floating frame (`erwm-display-buffer-floating')
+;; is a river window too: erwm puts it where its frame parameter
+;; erwm-floating says, above the tiles.  Child frames and tooltips are
+;; popups or subsurfaces in this Emacs (pwaylfns.c), never river
+;; windows.  Uses: App buffers.
 
 (cl-defstruct (erwm--output (:constructor erwm--output-create)
                             (:copier nil))
@@ -1016,6 +1018,11 @@ src/lib.rs)."
   (maphash (lambda (_id output)
              (erwm--place-frame connection output))
            (erwm--connection-outputs connection))
+  (maphash (lambda (_id window)
+             (let ((frame (erwm--window-frame window)))
+               (when (and frame (frame-live-p frame))
+                 (erwm--place-floating-frame connection window))))
+           (erwm--connection-windows connection))
   (erwm--retire-frames connection))
 
 (defun erwm--place-frame (connection output)
@@ -1033,6 +1040,47 @@ When no frame is free for OUTPUT, ask for a new one."
            (setf (erwm--output-frame-requested output) t)
            (run-at-time 0 nil #'erwm--make-frame connection)))))
 
+(defun erwm--place-floating-frame (connection window)
+  "Place WINDOW on CONNECTION in its box, on top, if it is a floating frame.
+The box is in the frame parameter erwm-floating.  A float goes above
+the tiles, as in rau (rau-be.el), because an app goes just above its
+own frame (`erwm--show-app')."
+  (let ((box (frame-parameter (erwm--window-frame window) 'erwm-floating)))
+    (when (and box (apply #'erwm--place-window window box))
+      (erwm--send connection (erwm--window-node-id window) 'place-top))))
+
+(defun erwm--floating-box (output size position decoration)
+  "Return the (X Y WIDTH HEIGHT) of a floating frame on OUTPUT.
+SIZE is the (WIDTH . HEIGHT) its app should get, or nil for half the
+output, as EXWM gives an app with no size (exwm-floating--set-floating).
+DECORATION is the (WIDTH . HEIGHT) the frame adds around the body of
+its window.  The frame is never larger than the output, as in EXWM.
+POSITION is the (X . Y) of the frame on OUTPUT, or nil to center it
+there."
+  (let* ((output-width (erwm--output-width output))
+         (output-height (erwm--output-height output))
+         (width (min output-width
+                     (+ (car decoration) (or (car size) (/ output-width 2)))))
+         (height (min output-height
+                      (+ (cdr decoration)
+                         (or (cdr size) (/ output-height 2))))))
+    (list (+ (erwm--output-x output)
+             (or (car position) (/ (- output-width width) 2)))
+          (+ (erwm--output-y output)
+             (or (cdr position) (/ (- output-height height) 2)))
+          width height)))
+
+(defun erwm--frame-decoration (frame)
+  "Return the (WIDTH . HEIGHT) FRAME adds around the body of its window.
+That is the mode line, fringes and the like, in river's logical
+pixels.  A floating frame has one window, its root window."
+  (let ((edges (window-body-pixel-edges (frame-root-window frame)))
+        (scale (erwm--frame-scale frame)))
+    (cons (round (- (frame-pixel-width frame) (- (nth 2 edges) (nth 0 edges)))
+                 scale)
+          (round (- (frame-pixel-height frame) (- (nth 3 edges) (nth 1 edges)))
+                 scale))))
+
 (defun erwm--make-frame (connection)
   "Make a frame for an output on CONNECTION that has none.
 A timer runs this outside the manage sequence, so `make-frame' and its
@@ -1047,8 +1095,9 @@ first configure in this Emacs, it only holds back drawing
 (defun erwm--retire-frames (connection)
   "Delete each frame erwm made on CONNECTION that no output shows.
 Frames the user had before erwm started are never deleted, and the
-last frame, which Emacs needs, is kept.  A timer deletes outside the
-manage sequence."
+last frame, which Emacs needs, is kept.  A floating frame goes with
+its buffer instead (`erwm-display-buffer-floating').  A timer deletes
+outside the manage sequence."
   (let ((shown (cl-loop for output being the hash-values
                         of (erwm--connection-outputs connection)
                         collect (erwm--output-window output))))
@@ -1057,6 +1106,7 @@ manage sequence."
                  (when (and frame (not (memq window shown))
                             (frame-live-p frame)
                             (frame-parameter frame 'erwm-made)
+                            (not (frame-parameter frame 'erwm-floating))
                             (cdr (erwm--emacs-frames)))
                    (setf (erwm--window-frame window) nil)
                    (run-at-time 0 nil #'delete-frame frame t))))
@@ -1099,25 +1149,39 @@ window that no output shows yet."
     window))
 
 (defun erwm--free-frame-window (connection)
-  "Return a frame window on CONNECTION that no output shows, or nil."
+  "Return a frame window on CONNECTION that no output shows, or nil.
+A floating frame is never free: it floats over an output."
   (let ((taken (cl-loop for output being the hash-values
                         of (erwm--connection-outputs connection)
                         collect (erwm--output-window output))))
     (cl-loop for window being the hash-values
              of (erwm--connection-windows connection)
-             when (and (erwm--window-frame window) (not (memq window taken)))
+             for frame = (erwm--window-frame window)
+             when (and frame
+                       (not (frame-parameter frame 'erwm-floating))
+                       (not (memq window taken)))
              return window)))
 
 (defun erwm--frame-window (connection frame)
   "Return the river window of FRAME on CONNECTION.
-When no output shows FRAME, return the window of the first frame that
-an output shows, or nil."
-  (let ((output (erwm--frame-output connection frame)))
-    (if output
-        (erwm--output-window output)
+When erwm does not show FRAME, return the window of the first frame
+that an output shows, or nil."
+  (or (erwm--shown-frame-window connection frame)
       (cl-loop for output being the hash-values
                of (erwm--connection-outputs connection)
-               thereis (erwm--output-window output)))))
+               thereis (erwm--output-window output))))
+
+(defun erwm--shown-frame-window (connection frame)
+  "Return the river window of FRAME on CONNECTION when erwm shows FRAME.
+erwm shows a frame over an output, or floating where erwm placed it."
+  (if (frame-parameter frame 'erwm-floating)
+      (cl-loop for window being the hash-values
+               of (erwm--connection-windows connection)
+               when (and (eq (erwm--window-frame window) frame)
+                         (erwm--window-box window))
+               return window)
+    (let ((output (erwm--frame-output connection frame)))
+      (and output (erwm--output-window output)))))
 
 (defun erwm--emacs-frames ()
   "Return the graphical top-level frames of this Emacs."
@@ -1213,33 +1277,43 @@ river joins those that come before the sequence starts
                 'manage-dirty)))
 
 (defun erwm--manage-placement (connection)
-  "Place each app on CONNECTION over its Emacs window, or hide it."
+  "Place each app on CONNECTION over its Emacs window, or hide it.
+An app is hidden when no Emacs window on a frame that erwm shows
+displays its buffer."
   (maphash (lambda (_id window)
              (when (erwm--window-buffer window)
-               (let ((box (erwm--app-box connection window)))
-                 (if box
-                     (erwm--show-app connection window box)
+               (let* ((emacs-window (erwm--app-emacs-window window))
+                      (frame-window (and emacs-window
+                                         (erwm--shown-frame-window
+                                          connection
+                                          (window-frame emacs-window)))))
+                 (if frame-window
+                     (erwm--show-app connection window frame-window
+                                     (erwm--app-box emacs-window
+                                                    frame-window))
                    (erwm--hide-app connection window)))))
            (erwm--connection-windows connection)))
 
-(defun erwm--app-box (connection window)
-  "Return the (X Y WIDTH HEIGHT) for the app WINDOW on CONNECTION.
-Return nil when no Emacs window on a frame that erwm shows displays
-its buffer.  Each edge is rounded to logical pixels on its own, so two
-Emacs windows that touch give app boxes that touch too."
-  (let* ((buffer (erwm--window-buffer window))
-         (emacs-window (and (buffer-live-p buffer)
-                            (get-buffer-window buffer 'visible)))
-         (frame (and emacs-window (window-frame emacs-window)))
-         (output (and frame (erwm--frame-output connection frame))))
-    (when output
-      (let* ((scale (erwm--frame-scale frame))
-             (edges (mapcar (lambda (edge) (round edge scale))
-                            (window-body-pixel-edges emacs-window))))
-        (list (+ (erwm--output-x output) (nth 0 edges))
-              (+ (erwm--output-y output) (nth 1 edges))
-              (- (nth 2 edges) (nth 0 edges))
-              (- (nth 3 edges) (nth 1 edges)))))))
+(defun erwm--app-emacs-window (window)
+  "Return the Emacs window that shows the buffer of the app WINDOW, or nil.
+`get-buffer-window' prefers the selected window."
+  (let ((buffer (erwm--window-buffer window)))
+    (and (buffer-live-p buffer)
+         (get-buffer-window buffer 'visible))))
+
+(defun erwm--app-box (emacs-window frame-window)
+  "Return the (X Y WIDTH HEIGHT) of the app shown in EMACS-WINDOW.
+FRAME-WINDOW is the river window of its frame; its box gives the
+frame's origin.  Each edge is rounded to logical pixels on its own, so
+two Emacs windows that touch give app boxes that touch too."
+  (let* ((origin (erwm--window-box frame-window))
+         (scale (erwm--frame-scale (window-frame emacs-window)))
+         (edges (mapcar (lambda (edge) (round edge scale))
+                        (window-body-pixel-edges emacs-window))))
+    (list (+ (nth 0 origin) (nth 0 edges))
+          (+ (nth 1 origin) (nth 1 edges))
+          (- (nth 2 edges) (nth 0 edges))
+          (- (nth 3 edges) (nth 1 edges)))))
 
 (defun erwm--frame-output (connection frame)
   "Return the output on CONNECTION that shows FRAME, or nil."
@@ -1256,13 +1330,17 @@ scale-factor monitor attribute reports; `frame-scale-factor' is
 always 1 here (pwaylfns.c, frame.h)."
   (or (frame-monitor-attribute 'scale-factor frame) 1))
 
-(defun erwm--show-app (connection window box)
-  "Show the app WINDOW on CONNECTION in BOX, cut to it, above the frames."
+(defun erwm--show-app (connection window frame-window box)
+  "Show the app WINDOW on CONNECTION in BOX, cut to it.
+The app goes just above FRAME-WINDOW, the river window of its frame,
+so a tile never covers a floating frame.  rau stacks its tiles the
+same way (rau-be.el)."
   (when (erwm--place-window window (nth 0 box) (nth 1 box)
                             (nth 2 box) (nth 3 box))
     (erwm--send connection (erwm--window-id window) 'set-clip-box
                 0 0 (nth 2 box) (nth 3 box))
-    (erwm--send connection (erwm--window-node-id window) 'place-top)))
+    (erwm--send connection (erwm--window-node-id window) 'place-above
+                (erwm--window-node-id frame-window))))
 
 (defun erwm--manage-focus (connection)
   "Give keyboard focus on CONNECTION to the window the user looks at.
@@ -1298,9 +1376,7 @@ a click: it reports the click and leaves focus to the window manager
 \(river_seat_v1.window_interaction).  Focus then follows the selected
 window in the manage sequence that comes next."
   (let* ((window (erwm--find-window connection id))
-         (buffer (and window (erwm--window-buffer window)))
-         (emacs-window (and (buffer-live-p buffer)
-                            (get-buffer-window buffer 'visible))))
+         (emacs-window (and window (erwm--app-emacs-window window))))
     (when emacs-window
       (select-window emacs-window))))
 
@@ -1523,6 +1599,56 @@ so does reka (reka-intercept-prefixes)."
   :type '(repeat key)
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
+
+;;;###autoload
+(defun erwm-display-buffer-floating (buffer alist)
+  "Show BUFFER in a new floating frame; a `display-buffer' action.
+ALIST may give erwm-size, the (WIDTH . HEIGHT) of the app, and
+erwm-position, the (X . Y) of the frame on its output, both in river's
+logical pixels.  Without them the app gets half the output, centered.
+The frame floats over the output of the selected frame, above the
+tiles.  Return nil when erwm does not run.
+
+The frame has no minibuffer and no tab bar and cannot be split.  Its
+window is dedicated to BUFFER, so the frame goes away with BUFFER, as
+when the app closes.  EXWM makes its floating frames the same way
+\(exwm-floating--set-floating).  `display-buffer-pop-up-frame' does
+the work, so the looks come from `pop-up-frame-alist' and a
+pop-up-frame-parameters entry, as for any frame that pops up; erwm's
+own parameters win over theirs.  EWM binds `pop-up-frame-function'
+the same way (ewm-display-buffer-floating)."
+  (when-let* ((connection erwm--connection)
+              (output (or (erwm--frame-output connection (selected-frame))
+                          (cl-loop for output being the hash-values
+                                   of (erwm--connection-outputs connection)
+                                   return output))))
+    (let* ((token (erwm--next-frame-token))
+           (pop-up-frame-function
+            (lambda () (make-frame (erwm--floating-parameters token))))
+           (window (display-buffer-pop-up-frame
+                    buffer (append alist '((dedicated . t)))))
+           (frame (and window (window-frame window))))
+      (when frame
+        (puthash token (cons frame nil)
+                 (erwm--connection-frame-tokens connection))
+        (set-frame-parameter frame 'erwm-floating
+                             (erwm--floating-box
+                              output (alist-get 'erwm-size alist)
+                              (alist-get 'erwm-position alist)
+                              (erwm--frame-decoration frame))))
+      window)))
+
+(defun erwm--floating-parameters (token)
+  "Return the parameters of a new floating frame with the title TOKEN.
+They are erwm's own, then those of `pop-up-frame-alist' that erwm does
+not set.  The frame keeps the first of two equal parameters but
+reports the last (gui_display_get_arg in frame.c, pwaylfns.c), so
+erwm leaves no two."
+  (let ((own `((title . ,token) (erwm-made . t) (minibuffer . nil)
+               (tab-bar-lines . 0) (unsplittable . t))))
+    (append own (cl-remove-if (lambda (parameter)
+                                (assq (car-safe parameter) own))
+                              pop-up-frame-alist))))
 
 ;;;###autoload
 (define-minor-mode erwm-mode
