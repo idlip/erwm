@@ -651,7 +651,8 @@ return as soon as data comes: Info node `(elisp)Accepting Output'."
 
 (defvar erwm--manage-functions (list #'erwm--manage-frames
                                      #'erwm--manage-apps
-                                     #'erwm--manage-placement)
+                                     #'erwm--manage-placement
+                                     #'erwm--manage-focus)
   "Functions to call with the connection in each manage sequence.
 They may change window management state and rendering state.  When
 one fails, erwm still finishes the sequence.")
@@ -984,7 +985,9 @@ sequence, so erwm asks for one with manage_dirty."
   (erwm--add-listener connection 'river-window-manager-v1 'seat
                       #'erwm--on-seat)
   (erwm--add-listener connection 'river-seat-v1 'removed
-                      #'erwm--on-seat-removed))
+                      #'erwm--on-seat-removed)
+  (erwm--add-listener connection 'river-seat-v1 'window-interaction
+                      #'erwm--on-window-interaction))
 
 (defun erwm--manage-frames (connection)
   "Show a frame of this Emacs on each output of CONNECTION, and focus it.
@@ -998,8 +1001,7 @@ src/lib.rs)."
   (maphash (lambda (_id output)
              (erwm--place-frame connection output))
            (erwm--connection-outputs connection))
-  (erwm--retire-frames connection)
-  (erwm--focus-frame connection))
+  (erwm--retire-frames connection))
 
 (defun erwm--place-frame (connection output)
   "Show a frame over OUTPUT on CONNECTION, at the bottom of the stack.
@@ -1091,17 +1093,16 @@ window that no output shows yet."
              when (and (erwm--window-frame window) (not (memq window taken)))
              return window)))
 
-(defun erwm--focus-frame (connection)
-  "Give keyboard focus on CONNECTION to the frame on the first output.
-For now keys always go to Emacs; focus rules for apps come later.
-focus_window is window management state (river_seat_v1.focus_window)."
-  (let ((window (cl-loop for output being the hash-values
-                         of (erwm--connection-outputs connection)
-                         thereis (erwm--output-window output))))
-    (when (and window (not (eq window (erwm--connection-focused connection))))
-      (dolist (seat (erwm--connection-seats connection))
-        (erwm--send connection seat 'focus-window (erwm--window-id window)))
-      (setf (erwm--connection-focused connection) window))))
+(defun erwm--frame-window (connection frame)
+  "Return the river window of FRAME on CONNECTION.
+When no output shows FRAME, return the window of the first frame that
+an output shows, or nil."
+  (let ((output (erwm--frame-output connection frame)))
+    (if output
+        (erwm--output-window output)
+      (cl-loop for output being the hash-values
+               of (erwm--connection-outputs connection)
+               thereis (erwm--output-window output)))))
 
 (defun erwm--emacs-frames ()
   "Return the graphical top-level frames of this Emacs."
@@ -1245,6 +1246,44 @@ always 1 here (pwaylfns.c, frame.h)."
     (erwm--send connection (erwm--window-id window) 'set-clip-box
                 0 0 (nth 2 box) (nth 3 box))
     (erwm--send connection (erwm--window-node-id window) 'place-top)))
+
+(defun erwm--manage-focus (connection)
+  "Give keyboard focus on CONNECTION to the window the user looks at.
+That is the app shown in the selected Emacs window, unless the
+minibuffer is active; otherwise it is the frame.  rau and reka follow
+the same rule (rau.el, reka.el).  river never reports focus back, so
+there is no echo loop.  focus_window is window management state
+\(river_seat_v1.focus_window)."
+  (let ((window (erwm--focus-target connection)))
+    (when (and window (not (eq window (erwm--connection-focused connection))))
+      (dolist (seat (erwm--connection-seats connection))
+        (erwm--send connection seat 'focus-window (erwm--window-id window)))
+      (setf (erwm--connection-focused connection) window))))
+
+(defun erwm--focus-target (connection)
+  "Return the `erwm--window' that should have the keys on CONNECTION."
+  (let ((app (buffer-local-value 'erwm--app
+                                 (window-buffer (selected-window)))))
+    (if (and app
+             (erwm--window-box app)
+             (not (active-minibuffer-window))
+             (eq (get-buffer-window (erwm--window-buffer app) 'visible)
+                 (selected-window)))
+        app
+      (erwm--frame-window connection (selected-frame)))))
+
+(defun erwm--on-window-interaction (connection _seat id)
+  "Select the Emacs window that shows the app ID the user clicked.
+ID is a window on CONNECTION.  river does not move keyboard focus on
+a click: it reports the click and leaves focus to the window manager
+\(river_seat_v1.window_interaction).  Focus then follows the selected
+window in the manage sequence that comes next."
+  (let* ((window (erwm--find-window connection id))
+         (buffer (and window (erwm--window-buffer window)))
+         (emacs-window (and (buffer-live-p buffer)
+                            (get-buffer-window buffer 'visible))))
+    (when emacs-window
+      (select-window emacs-window))))
 
 (defun erwm--hide-app (connection window)
   "Hide the app WINDOW on CONNECTION, unless it is hidden already."

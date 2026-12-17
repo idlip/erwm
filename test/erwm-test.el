@@ -873,7 +873,10 @@ size is proposed again."
                (should (equal (erwm-test--request-arguments
                                compositor frame 'river-window-v1
                                'propose-dimensions)
-                              '((1280 720) (1920 1080))))))))
+                              '((1280 720) (1920 1080))))
+               (should (equal (erwm-test--request-arguments
+                               compositor seat 'river-seat-v1 'focus-window)
+                              (list (list frame))))))))
       (set-frame-parameter (selected-frame) 'title old-title))))
 
 (ert-deftest erwm-test-output-without-frame-gets-one ()
@@ -1068,6 +1071,55 @@ shows its buffer it is hidden, and it shows again when one does."
       (set-frame-parameter (selected-frame) 'title old-title)
       (erwm-test--kill-app-buffers)
       (set-window-buffer (selected-window) old-buffer))))
+
+(ert-deftest erwm-test-focus-follows-selected-window ()
+  "Keys go to the app in the selected window, else to the frame.
+A click on an app selects the Emacs window that shows it."
+  (let ((old-title (frame-parameter (selected-frame) 'title))
+        (old-buffer (window-buffer (selected-window)))
+        (old-config (current-window-configuration)))
+    (unwind-protect
+        (erwm-test--with-fake-compositor
+         (lambda (connection compositor)
+           (let ((manager (erwm-test--manager connection))
+                 (seat #xff000002)
+                 (frame #xff000003)
+                 (app #xff000004))
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'output
+                                    #xff000001)
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'seat seat)
+             (erwm-test--announce-frame connection compositor manager frame)
+             (erwm-test--announce-window compositor manager app "foot"
+                                         "shell")
+             (erwm-test--wait (lambda ()
+                                (erwm-test--request-arguments
+                                 compositor seat 'river-seat-v1
+                                 'focus-window)))
+             (should (equal (car (last (erwm-test--request-arguments
+                                        compositor seat 'river-seat-v1
+                                        'focus-window)))
+                            (list app)))
+             (let ((app-window (selected-window))
+                   (other (split-window)))
+               (select-window other)
+               (switch-to-buffer old-buffer)
+               (erwm-test--send-event compositor manager
+                                      'river-window-manager-v1 'manage-start)
+               (erwm-test--wait (lambda ()
+                                  (equal (car (last
+                                               (erwm-test--request-arguments
+                                                compositor seat 'river-seat-v1
+                                                'focus-window)))
+                                         (list frame))))
+               (erwm-test--send-event compositor seat 'river-seat-v1
+                                      'window-interaction app)
+               (erwm-test--wait (lambda ()
+                                  (eq (selected-window) app-window)))))))
+      (set-frame-parameter (selected-frame) 'title old-title)
+      (erwm-test--kill-app-buffers)
+      (set-window-configuration old-config))))
 
 (ert-deftest erwm-test-window-change-asks-for-manage ()
   "An Emacs window change asks river for a manage sequence."
