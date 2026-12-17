@@ -654,6 +654,30 @@ A `display-buffer-alist' rule for (category . erwm-app) decides where."
              (should (= (length warnings) 1))))
         (erwm-test--kill-app-buffers)))))
 
+(ert-deftest erwm-test-new-window-told-capabilities-once ()
+  "Each new window learns once that erwm supports no extra capabilities."
+  (unwind-protect
+      (erwm-test--with-fake-compositor
+       (lambda (connection compositor)
+         (let ((manager (erwm-test--manager connection)))
+           (erwm-test--announce-window compositor manager #xff000001
+                                       "foot" "shell")
+           (erwm-test--send-event compositor manager 'river-window-manager-v1
+                                  'manage-start)
+           (erwm-test--wait (lambda ()
+                              (= 2 (cl-count
+                                    (list manager
+                                          (erwm-test--opcode
+                                           'river-window-manager-v1
+                                           'manage-finish))
+                                    (erwm-test--requests compositor)
+                                    :test #'equal))))
+           (should (equal (erwm-test--request-arguments
+                           compositor #xff000001 'river-window-v1
+                           'set-capabilities)
+                          '((0)))))))
+    (erwm-test--kill-app-buffers)))
+
 (ert-deftest erwm-test-title-renames-buffer ()
   "A new title renames the app's buffer."
   (unwind-protect
