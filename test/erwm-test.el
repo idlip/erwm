@@ -1199,6 +1199,35 @@ still decides first."
         (erwm-test--kill-app-buffers)
         (set-window-buffer (selected-window) old-buffer)))))
 
+(ert-deftest erwm-test-app-match ()
+  "`erwm-app-match' matches an app by its exact app id and title.
+It needs no regexp, ignores other buffers, takes a buffer name too,
+and refuses a key that is not a string."
+  (let ((app (generate-new-buffer "video - mpv"))
+        (plain (generate-new-buffer "mpv")))
+    (unwind-protect
+        (progn
+          (with-current-buffer app
+            (setq erwm--app (erwm--window-create :app-id "mpv"
+                                                 :title "video")))
+          (pcase-dolist (`(,condition ,buffer ,expected)
+                         `((,(erwm-app-match :app-id "mpv") ,app t)
+                           (,(erwm-app-match :app-id "mp") ,app nil)
+                           (,(erwm-app-match :title "video") ,app t)
+                           (,(erwm-app-match :app-id "mpv" :title "audio")
+                            ,app nil)
+                           (,(erwm-app-match :app-id "mpv") ,plain nil)
+                           (,(erwm-app-match :app-id "mpv")
+                            ,(buffer-name app) t)))
+            (should (eq (and (buffer-match-p condition buffer
+                                             '(nil (category . erwm-app)))
+                             t)
+                        expected)))
+          (should-error (erwm-app-match :app-id 'mpv)
+                        :type 'wrong-type-argument))
+      (kill-buffer app)
+      (kill-buffer plain))))
+
 (ert-deftest erwm-test-floating-frame-above-tiles ()
   "A floating frame goes in its box on top; its app goes just above it.
 A new floating frame takes the keyboard once.  It never shows an

@@ -1691,6 +1691,24 @@ the same way (ewm-display-buffer-floating)."
                               (erwm--frame-decoration frame))))
       window)))
 
+;;;###autoload
+(cl-defun erwm-app-match (&key app-id title)
+  "Return a `display-buffer-alist' condition for the app APP-ID with TITLE.
+APP-ID and TITLE are exact strings; one left out matches any.  The
+condition holds only for app buffers.  It compares what the app told
+river, not the buffer name, so a title that contains \" - \" cannot
+confuse it.  The title is the one the app has when the condition is
+checked, for a new app the one it opens with.  `buffer-match-p'
+takes such a predicate as a condition.  EWM has a builder of the same
+shape that takes regexps (ewm-surface-match)."
+  (cl-check-type app-id (or null string))
+  (cl-check-type title (or null string))
+  (lambda (buffer-or-name &rest _)
+    (when-let* ((app (buffer-local-value 'erwm--app
+                                         (get-buffer buffer-or-name))))
+      (and (or (null app-id) (equal app-id (erwm--window-app-id app)))
+           (or (null title) (equal title (erwm--window-title app)))))))
+
 (defun erwm--floating-parameters (token)
   "Return the parameters of a new floating frame with the title TOKEN.
 They are erwm's own, then those of `pop-up-frame-alist' that erwm does
