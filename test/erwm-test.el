@@ -1146,11 +1146,67 @@ holds the app size.  Without erwm running the action declines."
       (set-window-buffer window old-buffer)
       (kill-buffer buffer))))
 
+(defun erwm-test--announce-app (compositor manager id parent size-hint)
+  "Announce window ID from COMPOSITOR with PARENT and SIZE-HINT.
+PARENT is a window id or nil; SIZE-HINT is the list of the four
+dimensions_hint numbers.  Then start a manage sequence on MANAGER."
+  (erwm-test--send-event compositor manager 'river-window-manager-v1
+                         'window id)
+  (erwm-test--send-event compositor id 'river-window-v1 'unreliable-pid 1)
+  (erwm-test--send-event compositor id 'river-window-v1 'app-id "app")
+  (erwm-test--send-event compositor id 'river-window-v1 'title
+                         (format "%x" id))
+  (when parent
+    (erwm-test--send-event compositor id 'river-window-v1 'parent parent))
+  (apply #'erwm-test--send-event compositor id 'river-window-v1
+         'dimensions-hint size-hint)
+  (erwm-test--send-event compositor manager 'river-window-manager-v1
+                         'manage-start))
+
+(ert-deftest erwm-test-dialogs-float-by-default ()
+  "A new app with a parent or a fixed size floats; others take a window.
+A fixed size becomes the float's size.  A `display-buffer-alist' rule
+still decides first."
+  (dolist (alist-rule '(nil t))
+    (let ((floated nil)
+          (old-buffer (window-buffer (selected-window)))
+          (display-buffer-alist
+           (and alist-rule '(((category . erwm-app)
+                              (display-buffer-same-window))))))
+      (unwind-protect
+          (cl-letf (((symbol-function 'erwm-display-buffer-floating)
+                     (lambda (buffer alist)
+                       (push (cons (buffer-name buffer)
+                                   (alist-get 'erwm-size alist))
+                             floated)
+                       nil)))
+            (erwm-test--with-fake-compositor
+             (lambda (connection compositor)
+               (let ((manager (erwm-test--manager connection)))
+                 (erwm-test--announce-app compositor manager #xff000001
+                                          nil '(0 0 0 0))
+                 (erwm-test--announce-app compositor manager #xff000002
+                                          #xff000001 '(0 0 0 0))
+                 (erwm-test--announce-app compositor manager #xff000003
+                                          nil '(400 300 400 300))
+                 (erwm-test--announce-app compositor manager #xff000004
+                                          nil '(400 300 800 600))
+                 (erwm-test--wait (lambda () (get-buffer "ff000004 - app")))
+                 (should (equal (reverse floated)
+                                (and (not alist-rule)
+                                     '(("ff000002 - app")
+                                       ("ff000003 - app" 400 . 300)))))))))
+        (erwm-test--kill-app-buffers)
+        (set-window-buffer (selected-window) old-buffer)))))
+
 (ert-deftest erwm-test-floating-frame-above-tiles ()
   "A floating frame goes in its box on top; its app goes just above it.
-A floating frame never shows an output, and erwm never retires it."
+A new floating frame takes the keyboard once.  It never shows an
+output, and erwm never retires it."
   (let ((old-title (frame-parameter (selected-frame) 'title))
         (old-buffer (window-buffer (selected-window)))
+        (float-window (frame-selected-window (selected-frame)))
+        (selected 0)
         (made nil)
         (deleted nil))
     (set-frame-parameter (selected-frame) 'erwm-floating '(10 20 300 200))
@@ -1161,7 +1217,13 @@ A floating frame never shows an output, and erwm never retires it."
                   ((symbol-function 'delete-frame)
                    (lambda (frame &rest _) (push frame deleted)))
                   ((symbol-function 'erwm--emacs-frames)
-                   (lambda () (list (selected-frame) 'other-frame))))
+                   (lambda () (list (selected-frame) 'other-frame)))
+                  ((symbol-function 'select-window)
+                   (let ((select-window (symbol-function 'select-window)))
+                     (lambda (window &rest arguments)
+                       (when (eq window float-window)
+                         (cl-incf selected))
+                       (apply select-window window arguments)))))
           (erwm-test--with-fake-compositor
            (lambda (connection compositor)
              (let* ((manager (erwm-test--manager connection))
@@ -1203,9 +1265,23 @@ A floating frame never shows an output, and erwm never retires it."
                                  compositor app-node 'river-node-v1
                                  'place-above)
                                 (list (list frame-node)))))
+               (should (= selected 1))
+               ;; A float that moves keeps the keyboard where it is.
+               (set-frame-parameter (selected-frame) 'erwm-floating
+                                    '(30 40 300 200))
+               (erwm-test--send-event compositor manager
+                                      'river-window-manager-v1 'manage-start)
+               (erwm-test--wait
+                (lambda ()
+                  (member '(30 40) (erwm-test--request-arguments
+                                    compositor
+                                    (erwm--window-node
+                                     (erwm--find-window connection frame))
+                                    'river-node-v1 'set-position))))
                (erwm-test--wait (lambda () made))
                (accept-process-output nil 0.1)
-               (should-not deleted)))))
+               (should-not deleted)
+               (should (= selected 1))))))
       (set-frame-parameter (selected-frame) 'erwm-floating nil)
       (set-frame-parameter (selected-frame) 'erwm-made nil)
       (set-frame-parameter (selected-frame) 'title old-title)

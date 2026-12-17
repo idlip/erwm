@@ -781,6 +781,9 @@ The record owns these facts; the buffer of an app links back to it."
   (app-id nil :documentation "The app_id the app gave, or nil.")
   (title nil :documentation "The title the app gave, or nil.")
   (pid nil :documentation "The unreliable_pid river sent, or nil.")
+  (parent nil :documentation "Id of the river window of its parent, or nil.")
+  (size-hint nil
+             :documentation "(MIN-WIDTH MIN-HEIGHT MAX-WIDTH MAX-HEIGHT).")
   (buffer nil :documentation "The app's buffer, once erwm made it.")
   (close-requested nil
                    :documentation "Non-nil when a close waits to be sent.")
@@ -809,6 +812,10 @@ the same part."
                       #'erwm--on-window-title)
   (erwm--add-listener connection 'river-window-v1 'unreliable-pid
                       #'erwm--on-window-pid)
+  (erwm--add-listener connection 'river-window-v1 'parent
+                      #'erwm--on-window-parent)
+  (erwm--add-listener connection 'river-window-v1 'dimensions-hint
+                      #'erwm--on-window-size-hint)
   (erwm--add-listener connection 'river-window-v1 'closed
                       #'erwm--on-window-closed))
 
@@ -843,8 +850,9 @@ manager says otherwise, and asks it to say so for each new window
 
 (defun erwm--show-new-app (window)
   "Make the buffer of the app WINDOW and show it with `display-buffer'.
-By default it takes the selected window, as a new app does in EXWM.
-A `display-buffer-alist' rule wins over that: match (category .
+By default it takes the selected window, as a new app does in EXWM,
+or floats when it is a dialog (`erwm--new-app-action').  A
+`display-buffer-alist' rule wins over that: match (category .
 erwm-app) for a new app, or (derived-mode . erwm-app-mode) for any
 app buffer.  rau also shows its new buffers with `display-buffer'."
   (let ((buffer (generate-new-buffer (erwm--app-buffer-name window))))
@@ -854,8 +862,31 @@ app buffer.  rau also shows its new buffers with `display-buffer'."
       (let ((inhibit-read-only t))
         (insert "This app is shown in another Emacs window.\n")))
     (setf (erwm--window-buffer window) buffer)
-    (display-buffer buffer '((display-buffer-same-window)
-                             (category . erwm-app)))))
+    (display-buffer buffer (erwm--new-app-action window))))
+
+(defun erwm--new-app-action (window)
+  "Return the `display-buffer' action for the new app WINDOW.
+An app with a parent, such as a dialog, or with a fixed size floats
+\(`erwm-display-buffer-floating'), as in EXWM
+\(exwm-manage--manage-window), rau (rau-be.el) and niri
+\(Floating-Windows.md in its wiki).  Any other app takes the selected
+window.  This is only the ACTION argument, so a `display-buffer-alist'
+rule still decides first, for any app."
+  (if (or (erwm--window-parent window) (erwm--fixed-size window))
+      `((erwm-display-buffer-floating display-buffer-same-window)
+        (category . erwm-app)
+        (erwm-size . ,(erwm--fixed-size window)))
+    '((display-buffer-same-window) (category . erwm-app))))
+
+(defun erwm--fixed-size (window)
+  "Return the (WIDTH . HEIGHT) of the app WINDOW when its size is fixed.
+Fixed means that its smallest and largest sizes are the same and not
+0, as EXWM checks (exwm--update-normal-hints).  Return nil otherwise."
+  (pcase (erwm--window-size-hint window)
+    (`(,min-width ,min-height ,max-width ,max-height)
+     (and (> min-width 0) (> min-height 0)
+          (= min-width max-width) (= min-height max-height)
+          (cons min-width min-height)))))
 
 (defun erwm--own-frame-p (window)
   "Return non-nil when WINDOW is a frame of this Emacs.
@@ -902,6 +933,21 @@ The title is cut to 40 characters, as in rau and reka."
 (defun erwm--on-window-pid (connection id pid)
   "Store PID for the river window ID on CONNECTION."
   (setf (erwm--window-pid (erwm--find-window connection id)) pid))
+
+(defun erwm--on-window-parent (connection id parent)
+  "Store PARENT, the parent of the river window ID on CONNECTION, or nil.
+river sends it only when the window has a parent or loses one
+\(river_window_v1.parent)."
+  (setf (erwm--window-parent (erwm--find-window connection id)) parent))
+
+(defun erwm--on-window-size-hint (connection id min-width min-height
+                                             max-width max-height)
+  "Store the size limits of the river window ID on CONNECTION.
+MIN-WIDTH, MIN-HEIGHT, MAX-WIDTH and MAX-HEIGHT are logical pixels, 0
+for no limit.  river sends them for each new window, before the manage
+sequence that shows it (river_window_v1.dimensions_hint)."
+  (setf (erwm--window-size-hint (erwm--find-window connection id))
+        (list min-width min-height max-width max-height)))
 
 (defun erwm--on-window-closed (connection id)
   "Forget the river window ID on CONNECTION, kill its buffer, destroy it."
@@ -1044,10 +1090,17 @@ When no frame is free for OUTPUT, ask for a new one."
   "Place WINDOW on CONNECTION in its box, on top, if it is a floating frame.
 The box is in the frame parameter erwm-floating.  A float goes above
 the tiles, as in rau (rau-be.el), because an app goes just above its
-own frame (`erwm--show-app')."
-  (let ((box (frame-parameter (erwm--window-frame window) 'erwm-floating)))
+own frame (`erwm--show-app').  A new floating frame takes the
+keyboard: erwm selects its window, and focus follows in this manage
+sequence (`erwm--manage-focus').  EXWM focuses a new float too
+\(exwm-floating--set-floating)."
+  (let* ((frame (erwm--window-frame window))
+         (box (frame-parameter frame 'erwm-floating))
+         (new (not (erwm--window-box window))))
     (when (and box (apply #'erwm--place-window window box))
-      (erwm--send connection (erwm--window-node-id window) 'place-top))))
+      (erwm--send connection (erwm--window-node-id window) 'place-top)
+      (when new
+        (select-window (frame-selected-window frame))))))
 
 (defun erwm--floating-box (output size position decoration)
   "Return the (X Y WIDTH HEIGHT) of a floating frame on OUTPUT.
