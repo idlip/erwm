@@ -1653,6 +1653,26 @@ so does reka (reka-intercept-prefixes)."
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
 
+(defconst erwm--floating-frame-parameters
+  '((minibuffer . nil) (unsplittable . t) (tab-bar-lines . 0)
+    (menu-bar-lines . 0) (tool-bar-lines . 0) (internal-border-width . 0)
+    (left-fringe . 0) (right-fringe . 0) (vertical-scroll-bars . nil)
+    (horizontal-scroll-bars . nil) (right-divider-width . 0)
+    (bottom-divider-width . 0))
+  "Frame parameters that make a floating frame no larger than its app.
+With no bars, borders, fringes or scroll bars, the body of the
+frame's window fills the frame, so the app covers it all and only the
+app shows (owner's choice: a floating frame looks like the app).")
+
+(defconst erwm--floating-window-parameters
+  '((mode-line-format . none) (header-line-format . none)
+    (tab-line-format . none))
+  "Window parameters that hide every line around a floating app.
+The value none hides a line whatever the buffer asks for
+\(window_wants_mode_line in window.c).  EXWM hides the mode line of a
+float whose app has no decorations the same way
+\(exwm-floating--set-floating).")
+
 ;;;###autoload
 (defun erwm-display-buffer-floating (buffer alist)
   "Show BUFFER in a new floating frame; a `display-buffer' action.
@@ -1662,13 +1682,17 @@ logical pixels.  Without them the app gets half the output, centered.
 The frame floats over the output of the selected frame, above the
 tiles.  Return nil when erwm does not run.
 
-The frame has no minibuffer and no tab bar and cannot be split.  Its
-window is dedicated to BUFFER, so the frame goes away with BUFFER, as
-when the app closes.  EXWM makes its floating frames the same way
+The frame has no minibuffer and cannot be split, and it shows nothing
+around its window: no bars, fringes or mode line
+\(`erwm--floating-frame-parameters', `erwm--floating-window-parameters'),
+so a floating app looks like the app alone.  Its window is dedicated
+to BUFFER, so the frame goes away with BUFFER, as when the app closes.
+EXWM makes its floating frames the same way
 \(exwm-floating--set-floating).  `display-buffer-pop-up-frame' does
-the work, so the looks come from `pop-up-frame-alist' and a
+the work, so other looks come from `pop-up-frame-alist' and a
 pop-up-frame-parameters entry, as for any frame that pops up; erwm's
-own parameters win over theirs.  EWM binds `pop-up-frame-function'
+own parameters win over theirs, and so do its window parameters over
+those that ALIST asks for.  EWM binds `pop-up-frame-function'
 the same way (ewm-display-buffer-floating)."
   (when-let* ((connection erwm--connection)
               (output (or (erwm--frame-output connection (selected-frame))
@@ -1679,7 +1703,11 @@ the same way (ewm-display-buffer-floating)."
            (pop-up-frame-function
             (lambda () (make-frame (erwm--floating-parameters token))))
            (window (display-buffer-pop-up-frame
-                    buffer (append alist '((dedicated . t)))))
+                    buffer
+                    `((window-parameters
+                       ,@(alist-get 'window-parameters alist)
+                       ,@erwm--floating-window-parameters)
+                      ,@alist (dedicated . t))))
            (frame (and window (window-frame window))))
       (when frame
         (puthash token (cons frame nil)
@@ -1776,8 +1804,8 @@ They are erwm's own, then those of `pop-up-frame-alist' that erwm does
 not set.  The frame keeps the first of two equal parameters but
 reports the last (gui_display_get_arg in frame.c, pwaylfns.c), so
 erwm leaves no two."
-  (let ((own `((title . ,token) (erwm-made . t) (minibuffer . nil)
-               (tab-bar-lines . 0) (unsplittable . t))))
+  (let ((own `((title . ,token) (erwm-made . t)
+               ,@erwm--floating-frame-parameters)))
     (append own (cl-remove-if (lambda (parameter)
                                 (assq (car-safe parameter) own))
                               pop-up-frame-alist))))

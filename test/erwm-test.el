@@ -1104,16 +1104,18 @@ frame is centered.  The frame is never larger than the output."
 
 (ert-deftest erwm-test-display-buffer-floating ()
   "The floating action pops up a frame that goes away with its buffer.
-erwm's frame parameters win over `pop-up-frame-alist', the title
-token is kept to find the frame's river window, and the frame's box
-holds the app size.  Without erwm running the action declines."
+erwm's frame and window parameters win over the user's, so the
+frame shows only the app.  The title token is kept to find the frame's
+river window, and the frame's box holds the app size.  Without erwm
+running the action declines."
   (let* ((made nil)
          (frame (selected-frame))
          (window (selected-window))
          (old-buffer (window-buffer window))
          (buffer (generate-new-buffer "float"))
          (connection (erwm--connection-create))
-         (pop-up-frame-alist '((minibuffer . t) (alpha . 90))))
+         (pop-up-frame-alist '((minibuffer . t) (left-fringe . 8)
+                                (alpha . 90))))
     (puthash 1 (erwm--output-create :x 100 :y 50 :width 1000 :height 600)
              (erwm--connection-outputs connection))
     (unwind-protect
@@ -1127,22 +1129,37 @@ holds the app size.  Without erwm running the action declines."
           (let ((erwm--connection connection))
             (should (eq (display-buffer buffer
                                         '(erwm-display-buffer-floating
-                                          (erwm-size . (300 . 200))))
+                                          (erwm-size . (300 . 200))
+                                          (window-parameters
+                                           (mode-line-format . "m")
+                                           (no-other-window . t))))
                         window)))
           (let* ((parameters (car made))
                  (token (alist-get 'title parameters)))
             (should (equal (cdr parameters)
                            '((erwm-made . t) (minibuffer . nil)
-                             (tab-bar-lines . 0) (unsplittable . t)
-                             (alpha . 90))))
+                             (unsplittable . t) (tab-bar-lines . 0)
+                             (menu-bar-lines . 0) (tool-bar-lines . 0)
+                             (internal-border-width . 0) (left-fringe . 0)
+                             (right-fringe . 0) (vertical-scroll-bars . nil)
+                             (horizontal-scroll-bars . nil)
+                             (right-divider-width . 0)
+                             (bottom-divider-width . 0) (alpha . 90))))
             (should (equal (gethash token (erwm--connection-frame-tokens
                                            connection))
                            (cons frame nil))))
           (should (window-dedicated-p window))
+          (should (equal (mapcar (lambda (name) (window-parameter window name))
+                                 '(mode-line-format header-line-format
+                                   tab-line-format no-other-window))
+                         '(none none none t)))
           (should (equal (frame-parameter frame 'erwm-floating)
                          '(445 235 310 230))))
       (set-frame-parameter frame 'erwm-floating nil)
       (set-window-dedicated-p window nil)
+      (dolist (name '(mode-line-format header-line-format tab-line-format
+                       no-other-window))
+        (set-window-parameter window name nil))
       (set-window-buffer window old-buffer)
       (kill-buffer buffer))))
 
