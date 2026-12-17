@@ -485,10 +485,12 @@ The next event still reaches its listener."
                    'river-window-manager-v1))
        (should (eq erwm--connection connection))
        (should (memq #'erwm--on-window-change window-state-change-functions))
+       (should (memq #'erwm--release-keyboard post-command-hook))
        (erwm--stop connection)
        (should-not erwm--connection)
        (should-not (memq #'erwm--on-window-change
                          window-state-change-functions))
+       (should-not (memq #'erwm--release-keyboard post-command-hook))
        (should-not (process-live-p (erwm--connection-process connection)))
        (erwm-test--wait (lambda ()
                           (member (list manager 1)
@@ -1221,6 +1223,76 @@ has the keyboard: river has no key for it")))
                                    'river-xkb-binding-v1 'destroy))))
              (should (zerop (hash-table-count
                              (erwm--connection-keys connection)))))))))))
+
+(defun erwm-test--last-focus (compositor seat)
+  "Return the window id of the last focus_window COMPOSITOR got on SEAT."
+  (car (car (last (erwm-test--request-arguments compositor seat
+                                                'river-seat-v1
+                                                'focus-window)))))
+
+(ert-deftest erwm-test-global-key-holds-keyboard ()
+  "A global key gives the frame the keys until the key's command ends.
+A prefix argument or a key still waiting keeps them with the frame.
+Then a manage sequence gives them back to the app."
+  (let ((erwm-mode-map (define-keymap "C-x" #'ignore))
+        (unread-command-events nil)
+        (old-title (frame-parameter (selected-frame) 'title)))
+    (unwind-protect
+        (erwm-test--with-fake-compositor
+         (lambda (connection compositor)
+           (let* ((manager (erwm-test--manager connection))
+                  (seat #xff000002)
+                  (frame #xff000003)
+                  (app #xff000004)
+                  (dirty (list manager
+                               (erwm-test--opcode 'river-window-manager-v1
+                                                  'manage-dirty))))
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'output
+                                    #xff000001)
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'seat seat)
+             (erwm-test--announce-frame connection compositor manager frame)
+             (erwm-test--announce-window compositor manager app "foot"
+                                         "shell")
+             (erwm-test--wait (lambda ()
+                                (eql (erwm-test--last-focus compositor seat)
+                                     app)))
+             ;; Focus would not change, so no manage sequence is asked.
+             (setf (erwm--connection-keyboard-held connection) t)
+             (let ((erwm--connection connection))
+               (erwm--release-keyboard))
+             (erwm-test--send-event
+              compositor (car (car (erwm-test--key-bindings compositor
+                                                            connection)))
+              'river-xkb-binding-v1 'pressed)
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'manage-start)
+             (erwm-test--wait (lambda ()
+                                (eql (erwm-test--last-focus compositor seat)
+                                     frame)))
+             (should-not (member dirty (erwm-test--requests compositor)))
+             (let ((erwm--connection connection))
+               (erwm--release-keyboard)
+               (should (erwm--connection-keyboard-held connection))
+               (setq unread-command-events nil)
+               (let ((prefix-arg '(4)))
+                 (erwm--release-keyboard))
+               (cl-letf (((symbol-function 'recursion-depth) (lambda () 1)))
+                 (erwm--release-keyboard))
+               (should (erwm--connection-keyboard-held connection))
+               (erwm--release-keyboard))
+             (should-not (erwm--connection-keyboard-held connection))
+             (erwm-test--wait (lambda ()
+                                (member dirty
+                                        (erwm-test--requests compositor))))
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'manage-start)
+             (erwm-test--wait (lambda ()
+                                (eql (erwm-test--last-focus compositor seat)
+                                     app))))))
+      (set-frame-parameter (selected-frame) 'title old-title)
+      (erwm-test--kill-app-buffers))))
 
 (ert-deftest erwm-test-keys-of-removed-seat-never-enabled ()
   "A binding whose seat goes before the next manage sequence is not enabled.

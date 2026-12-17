@@ -268,6 +268,8 @@ its interface: erwm keeps window data in its own tables."
   (keys (make-hash-table)
         :documentation "(SEAT . EVENT) of each river_xkb_binding_v1, by id.")
   (new-keys nil :documentation "Ids of key bindings not enabled yet.")
+  (keyboard-held nil
+                 :documentation "Non-nil while a global key's command runs.")
   (focused nil :documentation "The `erwm--window' that has keyboard focus.")
   (frame-tokens (make-hash-table :test #'equal)
                 :documentation "(FRAME . OLD-TITLE) of each title token.")
@@ -693,6 +695,7 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (erwm--roundtrip connection erwm--answer-seconds)
           (setq erwm--connection connection)
           (add-hook 'window-state-change-functions #'erwm--on-window-change)
+          (add-hook 'post-command-hook #'erwm--release-keyboard)
           connection)
       (error (erwm--disconnect connection)
              (signal (car error) (cdr error))))))
@@ -934,6 +937,7 @@ inside `erwm--disconnect': `delete-process' runs the sentinel at once
 \(status_notify in process.c)."
   (when (eq connection erwm--connection)
     (remove-hook 'window-state-change-functions #'erwm--on-window-change)
+    (remove-hook 'post-command-hook #'erwm--release-keyboard)
     (setq erwm--connection nil)
     (when erwm-mode
       (erwm-mode -1)))
@@ -1263,10 +1267,11 @@ always 1 here (pwaylfns.c, frame.h)."
 (defun erwm--manage-focus (connection)
   "Give keyboard focus on CONNECTION to the window the user looks at.
 That is the app shown in the selected Emacs window, unless the
-minibuffer is active; otherwise it is the frame.  rau and reka follow
-the same rule (rau.el, reka.el).  river never reports focus back, so
-there is no echo loop.  focus_window is window management state
-\(river_seat_v1.focus_window)."
+minibuffer is active or a global key holds the keyboard
+\(`erwm--on-key-pressed'); otherwise it is the frame.  rau and reka
+follow the same rule (rau.el, reka.el).  river never reports focus
+back, so there is no echo loop.  focus_window is window management
+state (river_seat_v1.focus_window)."
   (let ((window (erwm--focus-target connection)))
     (when (and window (not (eq window (erwm--connection-focused connection))))
       (dolist (seat (erwm--connection-seats connection))
@@ -1279,6 +1284,7 @@ there is no echo loop.  focus_window is window management state
                                  (window-buffer (selected-window)))))
     (if (and app
              (erwm--window-box app)
+             (not (erwm--connection-keyboard-held connection))
              (not (active-minibuffer-window))
              (eq (get-buffer-window (erwm--window-buffer app) 'visible)
                  (selected-window)))
@@ -1458,10 +1464,35 @@ from the table, and erwm destroyed it already."
   "Hand the key of binding ID on CONNECTION to Emacs's command loop.
 The key goes to the end of `unread-command-events' with t, so Emacs
 records it as typed: Info node `(elisp)Event Input Misc'.  EXWM
-does the same (exwm-input--unread-event)."
+does the same (exwm-input--unread-event).  The Emacs frame then holds
+the keyboard until the key's command ends, so the rest of a key
+sequence that starts with a prefix key reaches Emacs too.  river
+waits for the manage sequence after the press before it sends more
+keys (river_xkb_binding_v1.pressed), and that sequence gives the frame
+focus (`erwm--manage-focus')."
   (let ((event (cdr (gethash id (erwm--connection-keys connection)))))
     (setq unread-command-events
-          (append unread-command-events (list (cons t event))))))
+          (append unread-command-events (list (cons t event))))
+    (setf (erwm--connection-keyboard-held connection) t)))
+
+(defun erwm--release-keyboard ()
+  "Give the keyboard back once the command of a global key has ended.
+`post-command-hook' runs this after each command.  The key's work
+goes on while a key waits in `unread-command-events', while a prefix
+argument waits for its command, and inside a recursive edit, such as
+the minibuffer.  A manage sequence then moves focus, only when it
+changes.  rau gives focus back on the same conditions
+\(rau--recover-focus-after-binding-pressed in rau.el); erwm adds the
+prefix argument."
+  (when-let* ((connection erwm--connection)
+              ((erwm--connection-keyboard-held connection))
+              ((not (or unread-command-events prefix-arg
+                        (> (recursion-depth) 0)))))
+    (setf (erwm--connection-keyboard-held connection) nil)
+    (unless (eq (erwm--focus-target connection)
+                (erwm--connection-focused connection))
+      (erwm--send connection (erwm--connection-manager connection)
+                  'manage-dirty))))
 
 ;;;; Commands
 
