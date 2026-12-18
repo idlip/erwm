@@ -691,7 +691,7 @@ A `display-buffer-alist' rule for (category . erwm-app) decides where."
         (erwm-test--kill-app-buffers)))))
 
 (ert-deftest erwm-test-new-window-told-capabilities-once ()
-  "Each new window learns once that erwm supports no extra capabilities.
+  "Each new window learns once that erwm supports fullscreen only.
 It is also asked once to draw no decorations, unless
 `erwm-app-decorations' lets it draw its own."
   (dolist (decorations '(nil t))
@@ -715,7 +715,7 @@ It is also asked once to draw no decorations, unless
              (should (equal (erwm-test--request-arguments
                              compositor #xff000001 'river-window-v1
                              'set-capabilities)
-                            '((0))))
+                            '((4))))
              (should (equal (erwm-test--request-arguments
                              compositor #xff000001 'river-window-v1
                              'use-ssd)
@@ -1517,6 +1517,100 @@ stays too.  The buffer keeps the float's size."
       (set-window-configuration config)
       (kill-buffer app)
       (kill-buffer plain))))
+
+;;; Fullscreen
+
+(ert-deftest erwm-test-fullscreen-is-buffer-state ()
+  "A fullscreen app covers the output of its frame while shown.
+Hidden, it stays fullscreen in river; shown again, it needs no new
+fullscreen request.  Ending fullscreen sends size and position again."
+  (let ((old-title (frame-parameter (selected-frame) 'title))
+        (old-buffer (window-buffer (selected-window))))
+    (unwind-protect
+        (erwm-test--with-fake-compositor
+         (lambda (connection compositor)
+           (let ((manager (erwm-test--manager connection))
+                 (output #xff000001)
+                 (app #xff000004))
+             (cl-flet ((count (request)
+                         (length (erwm-test--request-arguments
+                                  compositor app 'river-window-v1 request)))
+                       (manage ()
+                         (erwm-test--send-event compositor manager
+                                                'river-window-manager-v1
+                                                'manage-start)))
+               (erwm-test--send-event compositor manager
+                                      'river-window-manager-v1 'output output)
+               (erwm-test--send-event compositor output 'river-output-v1
+                                      'position 100 50)
+               (erwm-test--send-event compositor output 'river-output-v1
+                                      'dimensions 1280 720)
+               (erwm-test--announce-frame connection compositor manager
+                                          #xff000003)
+               (erwm-test--announce-window compositor manager app "foot"
+                                           "shell")
+               (erwm-test--wait (lambda () (= 1 (count 'show))))
+               (erwm-test--send-event compositor app 'river-window-v1
+                                      'fullscreen-requested nil)
+               (manage)
+               (erwm-test--wait (lambda () (= 1 (count 'fullscreen))))
+               (should (equal (erwm-test--request-arguments
+                               compositor app 'river-window-v1 'fullscreen)
+                              (list (list output))))
+               (should (= 1 (count 'inform-fullscreen)))
+               (should (equal (erwm--window-box
+                               (erwm--find-window connection app))
+                              '(100 50 1280 720)))
+               (set-window-buffer (selected-window) old-buffer)
+               (manage)
+               (erwm-test--wait (lambda () (= 1 (count 'hide))))
+               (set-window-buffer (selected-window)
+                                  (get-buffer "shell - foot"))
+               (manage)
+               (erwm-test--wait (lambda () (= 2 (count 'show))))
+               (should (= 1 (count 'fullscreen)))
+               (should (= 0 (count 'exit-fullscreen)))
+               (let ((erwm--connection connection))
+                 (with-current-buffer "shell - foot"
+                   (erwm-fullscreen-toggle)))
+               (erwm-test--wait
+                (lambda ()
+                  (member (list manager (erwm-test--opcode
+                                         'river-window-manager-v1
+                                         'manage-dirty))
+                          (erwm-test--requests compositor))))
+               ;; Size and position go out even when the tile box
+               ;; equals the output box the app had while fullscreen.
+               (cl-letf (((symbol-function 'erwm--app-box)
+                          (lambda (&rest _) '(100 50 1280 720))))
+                 (manage)
+                 (erwm-test--wait (lambda ()
+                                    (= 1 (count 'exit-fullscreen))))
+                 (erwm-test--wait (lambda ()
+                                    (= 2 (count 'propose-dimensions)))))
+               (should (= 1 (count 'inform-not-fullscreen)))))))
+      (set-frame-parameter (selected-frame) 'title old-title)
+      (erwm-test--kill-app-buffers)
+      (set-window-buffer (selected-window) old-buffer))))
+
+(ert-deftest erwm-test-fullscreen-toggle-and-requests ()
+  "The command refuses without erwm or outside an app buffer.
+An app's own requests set and clear fullscreen."
+  (let ((erwm--connection nil))
+    (should (equal (cadr (should-error (erwm-fullscreen-toggle)
+                                       :type 'user-error))
+                   "erwm: Not running")))
+  (let ((erwm--connection (erwm--connection-create)))
+    (with-temp-buffer
+      (should (equal (cadr (should-error (erwm-fullscreen-toggle)
+                                         :type 'user-error))
+                     "erwm: Not an app buffer")))
+    (let ((window (erwm--window-create :id 9)))
+      (puthash 9 window (erwm--connection-windows erwm--connection))
+      (erwm--on-fullscreen-requested erwm--connection 9 nil)
+      (should (erwm--window-fullscreen window))
+      (erwm--on-exit-fullscreen-requested erwm--connection 9)
+      (should-not (erwm--window-fullscreen window)))))
 
 (ert-deftest erwm-test-border-color-falls-back ()
   "Without a background on its face, the border takes the divider colour."

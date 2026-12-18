@@ -791,7 +791,10 @@ The record owns these facts; the buffer of an app links back to it."
   (frame nil :documentation "The Emacs frame this window shows, or nil.")
   (node nil :documentation "Id of the window's river_node_v1, once asked.")
   (box nil :documentation "The (X Y WIDTH HEIGHT) erwm sent last, or nil.")
-  (told nil :documentation "Non-nil once erwm told it what it supports."))
+  (told nil :documentation "Non-nil once erwm told it what it supports.")
+  (fullscreen nil :documentation "Non-nil while the app should be fullscreen.")
+  (fullscreen-output nil
+                     :documentation "Id of the output river shows it fullscreen on."))
 
 (defvar-local erwm--app nil
   "The `erwm--window' record of the app this buffer shows.")
@@ -817,6 +820,10 @@ the same part."
                       #'erwm--on-window-parent)
   (erwm--add-listener connection 'river-window-v1 'dimensions-hint
                       #'erwm--on-window-size-hint)
+  (erwm--add-listener connection 'river-window-v1 'fullscreen-requested
+                      #'erwm--on-fullscreen-requested)
+  (erwm--add-listener connection 'river-window-v1 'exit-fullscreen-requested
+                      #'erwm--on-exit-fullscreen-requested)
   (erwm--add-listener connection 'river-window-v1 'closed
                       #'erwm--on-window-closed))
 
@@ -834,10 +841,11 @@ management requests such as close (river_window_v1.close)."
                (erwm--show-new-app window)))
            (erwm--connection-windows connection)))
 
-(defconst erwm--capabilities 0
+(defconst erwm--capabilities 4
   "The window capabilities erwm supports, as river's bit field.
-None yet: erwm ignores maximize, minimize, fullscreen and the window
-menu, so apps should not offer buttons for them.")
+Only fullscreen (4, river_window_v1.capabilities): erwm ignores
+maximize, minimize and the window menu, so apps should not offer
+buttons for them.")
 
 ;; Defined in the Commands section, with the user's options.
 (defvar erwm-app-decorations)
@@ -941,6 +949,19 @@ The title is cut to 40 characters, as in rau and reka."
 (defun erwm--on-window-pid (connection id pid)
   "Store PID for the river window ID on CONNECTION."
   (setf (erwm--window-pid (erwm--find-window connection id)) pid))
+
+(defun erwm--on-fullscreen-requested (connection id _output)
+  "Make the app of the river window ID on CONNECTION fullscreen.
+erwm grants every request (owner's D6 choice).  The output the app
+names is ignored: fullscreen goes to the output that shows the app's
+Emacs window (`erwm--manage-placement'), because it is buffer state.
+river starts a manage sequence after the event
+\(river_window_v1.fullscreen_requested)."
+  (setf (erwm--window-fullscreen (erwm--find-window connection id)) t))
+
+(defun erwm--on-exit-fullscreen-requested (connection id)
+  "End fullscreen for the app of the river window ID on CONNECTION."
+  (setf (erwm--window-fullscreen (erwm--find-window connection id)) nil))
 
 (defun erwm--on-window-parent (connection id parent)
   "Store PARENT, the parent of the river window ID on CONNECTION, or nil.
@@ -1370,7 +1391,9 @@ river joins those that come before the sequence starts
 (defun erwm--manage-placement (connection)
   "Place each app on CONNECTION over its Emacs window, or hide it.
 An app is hidden when no Emacs window on a frame that erwm shows
-displays its buffer."
+displays its buffer.  A fullscreen app covers the output of that
+frame instead; when hidden it stays fullscreen in river, so showing
+it again needs no resize."
   (maphash (lambda (_id window)
              (when (erwm--window-buffer window)
                (let* ((emacs-window (erwm--app-emacs-window window))
@@ -1378,12 +1401,50 @@ displays its buffer."
                                          (erwm--shown-frame-window
                                           connection
                                           (window-frame emacs-window)))))
-                 (if frame-window
-                     (erwm--show-app connection window frame-window
-                                     (erwm--app-box emacs-window
-                                                    frame-window))
-                   (erwm--hide-app connection window)))))
+                 (cond ((not frame-window)
+                        (erwm--hide-app connection window))
+                       ((erwm--window-fullscreen window)
+                        (erwm--show-fullscreen
+                         connection window
+                         (erwm--output-under
+                          connection (erwm--window-box frame-window))))
+                       (t
+                        (erwm--leave-fullscreen connection window)
+                        (erwm--show-app connection window frame-window
+                                        (erwm--app-box emacs-window
+                                                       frame-window)))))))
            (erwm--connection-windows connection)))
+
+(defun erwm--show-fullscreen (connection window output)
+  "Show the app WINDOW on CONNECTION fullscreen on OUTPUT.
+river owns the geometry and puts the app in its fullscreen layer,
+above the frames and the floats (river_window_v1.fullscreen).  erwm
+also tells the app, so it may change its looks (inform_fullscreen).
+The box becomes the output's, so focus and hiding work as for any
+shown app."
+  (let ((id (erwm--window-id window))
+        (shown (erwm--window-fullscreen-output window)))
+    (unless (eql shown (erwm--output-id output))
+      (erwm--send connection id 'fullscreen (erwm--output-id output))
+      (unless shown
+        (erwm--send connection id 'inform-fullscreen))
+      (setf (erwm--window-fullscreen-output window) (erwm--output-id output)))
+    (unless (erwm--window-box window)
+      (erwm--send connection id 'show))
+    (setf (erwm--window-box window)
+          (list (erwm--output-x output) (erwm--output-y output)
+                (erwm--output-width output) (erwm--output-height output)))))
+
+(defun erwm--leave-fullscreen (connection window)
+  "End river's fullscreen for the app WINDOW on CONNECTION, if it has it.
+erwm forgets the box, so the size and position go out again in this
+manage sequence, as river asks (river_window_v1.exit_fullscreen)."
+  (when (erwm--window-fullscreen-output window)
+    (let ((id (erwm--window-id window)))
+      (erwm--send connection id 'exit-fullscreen)
+      (erwm--send connection id 'inform-not-fullscreen))
+    (setf (erwm--window-fullscreen-output window) nil
+          (erwm--window-box window) nil)))
 
 (defvar-local erwm--floating-size nil
   "The (WIDTH . HEIGHT) this buffer had when it last floated, or nil.")
@@ -1819,6 +1880,23 @@ the same way (ewm-display-buffer-floating)."
       window)))
 
 ;;;###autoload
+(defun erwm-fullscreen-toggle ()
+  "Make the app of the selected window fullscreen, or end that.
+Fullscreen belongs to the app's buffer: the app covers the output
+whenever a window shows its buffer, and leaving that buffer or tab
+hides it until it shows again (owner's D6 choice).  river's own
+fullscreen puts the app above panels and floats, as niri does."
+  (interactive)
+  (unless erwm--connection
+    (user-error "erwm: Not running"))
+  (unless erwm--app
+    (user-error "erwm: Not an app buffer"))
+  (setf (erwm--window-fullscreen erwm--app)
+        (not (erwm--window-fullscreen erwm--app)))
+  (erwm--send erwm--connection (erwm--connection-manager erwm--connection)
+              'manage-dirty))
+
+;;;###autoload
 (defun erwm-floating-toggle ()
   "Float the buffer of the selected window, or tile it again.
 A tiled buffer leaves its windows and floats; an app keeps the size it
@@ -1865,24 +1943,28 @@ for the next time it floats."
 
 (defun erwm--frame-under (connection box)
   "Return the frame an output of CONNECTION shows under the middle of BOX.
-BOX is (X Y WIDTH HEIGHT).  When no output holds that point, return
-the frame of the first output that shows one."
+BOX is (X Y WIDTH HEIGHT); see `erwm--output-under'."
+  (let ((output (erwm--output-under connection box)))
+    (and output (erwm--window-frame (erwm--output-window output)))))
+
+(defun erwm--output-under (connection box)
+  "Return the output of CONNECTION under the middle of BOX.
+BOX is (X Y WIDTH HEIGHT).  Only outputs that show a frame count.
+When none holds that point, return the first one that shows a frame."
   (let ((x (+ (nth 0 box) (/ (nth 2 box) 2)))
         (y (+ (nth 1 box) (/ (nth 3 box) 2)))
         (first nil))
     (or (cl-loop for output being the hash-values
                  of (erwm--connection-outputs connection)
-                 for window = (erwm--output-window output)
-                 when window
-                 do (setq first (or first (erwm--window-frame window)))
-                 when (and window
-                           (<= (erwm--output-x output) x)
-                           (< x (+ (erwm--output-x output)
-                                   (erwm--output-width output)))
-                           (<= (erwm--output-y output) y)
-                           (< y (+ (erwm--output-y output)
-                                   (erwm--output-height output))))
-                 return (erwm--window-frame window))
+                 when (erwm--output-window output)
+                 do (setq first (or first output))
+                 and when (and (<= (erwm--output-x output) x)
+                               (< x (+ (erwm--output-x output)
+                                       (erwm--output-width output)))
+                               (<= (erwm--output-y output) y)
+                               (< y (+ (erwm--output-y output)
+                                       (erwm--output-height output))))
+                 return output)
         first)))
 
 ;;;###autoload
