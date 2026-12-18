@@ -2169,6 +2169,62 @@ Then a manage sequence gives them back to the app."
       (set-frame-parameter (selected-frame) 'title old-title)
       (erwm-test--kill-app-buffers))))
 
+(ert-deftest erwm-test-keys-off-while-locked ()
+  "Every key binding is off while the session is locked, on again after.
+Each change goes out once; a binding made while locked waits for the
+unlock.  The unlock sends focus again."
+  (let ((erwm-mode-map (define-keymap "s-d" #'ignore))
+        (erwm-emacs-keys nil))
+    (erwm-test--with-fake-compositor
+     (lambda (connection compositor)
+       (let ((manager (erwm-test--manager connection)))
+         (cl-flet* ((finishes ()
+                      (cl-count (list manager (erwm-test--opcode
+                                               'river-window-manager-v1
+                                               'manage-finish))
+                                (erwm-test--requests compositor)
+                                :test #'equal))
+                    (manage ()
+                      (let ((before (finishes)))
+                        (erwm-test--send-event compositor manager
+                                               'river-window-manager-v1
+                                               'manage-start)
+                        (erwm-test--wait (lambda ()
+                                           (> (finishes) before)))))
+                    (count (binding request)
+                      (length (erwm-test--request-arguments
+                               compositor binding 'river-xkb-binding-v1
+                               request))))
+           (erwm-test--send-event compositor manager 'river-window-manager-v1
+                                  'seat #xff000001)
+           (manage)
+           (let ((first (car (car (erwm-test--key-bindings compositor
+                                                           connection)))))
+             (should (= 1 (count first 'enable)))
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'session-locked)
+             (manage)
+             (manage)
+             (should (= 1 (count first 'disable)))
+             ;; A seat that appears while locked gets bindings that stay
+             ;; off until the unlock.
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'seat #xff000002)
+             (manage)
+             (let ((second (car (car (cl-remove first
+                                                (erwm-test--key-bindings
+                                                 compositor connection)
+                                                :key #'car)))))
+               (should (= 0 (count second 'enable)))
+               (setf (erwm--connection-focused connection) 'something)
+               (erwm-test--send-event compositor manager
+                                      'river-window-manager-v1
+                                      'session-unlocked)
+               (manage)
+               (should (= 2 (count first 'enable)))
+               (should (= 1 (count second 'enable)))
+               (should-not (erwm--connection-focused connection))))))))))
+
 (ert-deftest erwm-test-keys-of-removed-seat-never-enabled ()
   "A binding whose seat goes before the next manage sequence is not enabled.
 erwm destroyed it already, and river ends the connection on a request

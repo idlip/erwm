@@ -270,6 +270,8 @@ its interface: erwm keeps window data in its own tables."
                :documentation "Id of each seat's river_layer_shell_seat_v1.")
   (default-output nil
                   :documentation "Id of the output layer surfaces open on.")
+  (locked nil :documentation "Non-nil while river has the session locked.")
+  (keys-off nil :documentation "Non-nil while erwm has its key bindings off.")
   (layer-exclusive nil
                    :documentation "Non-nil while a layer surface holds the keys.")
   (keys (make-hash-table)
@@ -719,7 +721,11 @@ roundtrip lets river's unavailable event arrive before erwm returns."
   (erwm--add-listener connection 'river-window-manager-v1 'manage-start
                       #'erwm--on-manage-start)
   (erwm--add-listener connection 'river-window-manager-v1 'render-start
-                      #'erwm--on-render-start))
+                      #'erwm--on-render-start)
+  (erwm--add-listener connection 'river-window-manager-v1 'session-locked
+                      #'erwm--on-session-locked)
+  (erwm--add-listener connection 'river-window-manager-v1 'session-unlocked
+                      #'erwm--on-session-unlocked))
 
 (defun erwm--stop (connection)
   "Stop being river's window manager and close CONNECTION.
@@ -1869,12 +1875,45 @@ destroy with delete_id, and `erwm--on-delete-id' frees the id."
 (defun erwm--manage-keys (connection)
   "Enable the key bindings on CONNECTION that are not enabled yet.
 A binding whose seat went away before this manage sequence is gone
-from the table, and erwm destroyed it already."
+from the table, and erwm destroyed it already.  While the session is
+locked, every binding is off (`erwm--follow-lock'); new ones are
+enabled with the rest when it unlocks."
+  (erwm--follow-lock connection)
   (let ((keys (erwm--connection-keys connection)))
-    (dolist (id (erwm--connection-new-keys connection))
-      (when (gethash id keys)
-        (erwm--send connection id 'enable)))
-    (setf (erwm--connection-new-keys connection) nil)))
+    (unless (erwm--connection-locked connection)
+      (dolist (id (erwm--connection-new-keys connection))
+        (when (gethash id keys)
+          (erwm--send connection id 'enable)))
+      (setf (erwm--connection-new-keys connection) nil))))
+
+(defun erwm--follow-lock (connection)
+  "Turn every key binding on CONNECTION off while locked, on again after.
+river still matches bindings while the session is locked, and a match
+eats the key (matchXkbBinding in river/Seat.zig), so the lock screen
+would lose erwm's keys.  rau only ignores such presses (rau-be.el);
+erwm disables the bindings, and none stays on (owner's choice for
+v1).  enable and disable are window management state
+\(river_xkb_binding_v1)."
+  (let ((locked (erwm--connection-locked connection)))
+    (unless (eq locked (erwm--connection-keys-off connection))
+      (maphash (lambda (id _key)
+                 (unless (memq id (erwm--connection-new-keys connection))
+                   (erwm--send connection id (if locked 'disable 'enable))))
+               (erwm--connection-keys connection))
+      (setf (erwm--connection-keys-off connection) locked))))
+
+(defun erwm--on-session-locked (connection _manager)
+  "Note on CONNECTION that river locked the session.
+river shows and focuses the lock screen itself (river/LockManager.zig);
+erwm only turns its keys off in the manage sequence that follows."
+  (setf (erwm--connection-locked connection) t))
+
+(defun erwm--on-session-unlocked (connection _manager)
+  "Note on CONNECTION that river unlocked the session.
+river clears focus then, so erwm sends its focus target again; rau
+restores focus too (rau-be.el)."
+  (setf (erwm--connection-locked connection) nil
+        (erwm--connection-focused connection) nil))
 
 (defun erwm--on-key-pressed (connection id)
   "Hand the key of binding ID on CONNECTION to Emacs's command loop.
