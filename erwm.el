@@ -293,6 +293,10 @@ its interface: erwm keeps window data in its own tables."
              :documentation "(SEAT FRAME BOX STATE KIND) of a pointer drag.")
   (cursor-manager nil
                   :documentation "Id of the wp_cursor_shape_manager_v1, or nil.")
+  (input-manager nil
+                 :documentation "Id of the river_input_manager_v1, or nil.")
+  (input-devices (make-hash-table)
+                 :documentation "The `erwm--input-device' of each, by id.")
   (wl-seats (make-hash-table)
             :documentation "The river seat of each wl_seat erwm bound, by id.")
   (cursors (make-hash-table)
@@ -740,6 +744,7 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (erwm--add-output-listeners connection)
           (erwm--add-key-listeners connection)
           (erwm--add-pointer-listeners connection)
+          (erwm--add-input-listeners connection)
           (erwm--add-layer-listeners connection)
           (erwm--add-head-listeners connection)
           (erwm--tag-frames connection (erwm--emacs-frames))
@@ -753,6 +758,8 @@ roundtrip lets river's unavailable event arrive before erwm returns."
                 (erwm--bind connection 'zwlr-output-manager-v1))
           (setf (erwm--connection-cursor-manager connection)
                 (erwm--bind-offered connection 'wp-cursor-shape-manager-v1))
+          (setf (erwm--connection-input-manager connection)
+                (erwm--bind-offered connection 'river-input-manager-v1))
           (erwm--roundtrip connection erwm--answer-seconds)
           (setq erwm--connection connection)
           (add-hook 'window-state-change-functions #'erwm--on-window-change)
@@ -1998,6 +2005,130 @@ when a monitor came or went meanwhile; the next done event retries."
   (erwm--send connection configuration 'destroy)
   (setf (erwm--connection-output-change connection) nil))
 
+;;;; Input devices
+
+;; river 0.5 sets no input options itself and has no riverctl: the
+;; window manager sets them (river-input-management-v1.xml).  river
+;; announces each real input device with its type and name; erwm looks
+;; the device up in `erwm-input-config' and sends its settings when the
+;; device is complete (done), so a device plugged in again is set up
+;; again.  Requests here apply at once, outside manage sequences
+;; (InputDevice.zig).  river never announces virtual devices, such as
+;; wtype's keyboard (InputManager.zig).  EWM's option has the same shape
+;; (ewm-input-config); rau and reka set no input options.
+
+;; Defined in the Commands section, with the user's options.
+(defvar erwm-input-config)
+
+(cl-defstruct (erwm--input-device (:constructor erwm--input-device-create)
+                                  (:copier nil))
+  "An input device river announced, and what erwm knows of it."
+  (id nil :documentation "Id of the river_input_device_v1 object.")
+  (type nil :documentation "keyboard, pointer, touch or tablet.")
+  (name nil :documentation "The name river gave, or nil."))
+
+(defconst erwm--input-types [keyboard pointer touch tablet]
+  "The device type of each river_input_device_v1.type number.")
+
+(defconst erwm--repeat-default '(40 . 400)
+  "(RATE . DELAY) river gives a keyboard, in keys per second and ms.
+From the repeat_rate and repeat_delay defaults in river/Keyboard.zig;
+river sends no event with them, so erwm keeps them here to go back to.")
+
+(defun erwm--add-input-listeners (connection)
+  "Listen on CONNECTION to river's input devices."
+  (erwm--add-listener connection 'river-input-manager-v1 'input-device
+                      #'erwm--on-input-device)
+  (erwm--add-listener connection 'river-input-device-v1 'type
+                      #'erwm--on-input-device-type)
+  (erwm--add-listener connection 'river-input-device-v1 'name
+                      #'erwm--on-input-device-name)
+  (erwm--add-listener connection 'river-input-device-v1 'done
+                      #'erwm--on-input-device-done)
+  (erwm--add-listener connection 'river-input-device-v1 'removed
+                      #'erwm--on-input-device-removed))
+
+(defun erwm--on-input-device (connection _manager id)
+  "Keep a record of the new input device ID on CONNECTION."
+  (puthash id (erwm--input-device-create :id id)
+           (erwm--connection-input-devices connection)))
+
+(defun erwm--find-input-device (connection id)
+  "Return the `erwm--input-device' of the river object ID on CONNECTION."
+  (gethash id (erwm--connection-input-devices connection)))
+
+(defun erwm--on-input-device-type (connection id type)
+  "Note the TYPE river gave the input device ID on CONNECTION."
+  (setf (erwm--input-device-type (erwm--find-input-device connection id))
+        (aref erwm--input-types type)))
+
+(defun erwm--on-input-device-name (connection id name)
+  "Note the NAME river gave the input device ID on CONNECTION."
+  (setf (erwm--input-device-name (erwm--find-input-device connection id))
+        name))
+
+(defun erwm--on-input-device-done (connection id)
+  "Set up the input device ID on CONNECTION, now river has described it."
+  (erwm--configure-input-device connection
+                                (erwm--find-input-device connection id)))
+
+(defun erwm--on-input-device-removed (connection id)
+  "Forget the input device ID on CONNECTION and destroy it, as river asks."
+  (remhash id (erwm--connection-input-devices connection))
+  (erwm--destroy-object connection id))
+
+(defun erwm--input-device-kind (device)
+  "Return the key of DEVICE's type in `erwm-input-config'."
+  (if (eq (erwm--input-device-type device) 'pointer)
+      'mouse
+    (erwm--input-device-type device)))
+
+(defun erwm--input-settings (device)
+  "Return the settings of DEVICE from `erwm-input-config', a plist.
+An entry for its name wins over the entry for its kind, as in EWM."
+  (or (cdr (assoc (erwm--input-device-name device) erwm-input-config))
+      (alist-get (erwm--input-device-kind device) erwm-input-config)))
+
+(defun erwm--configure-input-device (connection device)
+  "Send DEVICE on CONNECTION its settings from `erwm-input-config'.
+A setting that is left out goes back to river's default."
+  (let ((settings (erwm--input-settings device))
+        (id (erwm--input-device-id device)))
+    (pcase (erwm--input-device-type device)
+      ('keyboard
+       (erwm--send connection id 'set-repeat-info
+                   (erwm--input-number settings :repeat-rate #'natnump
+                                       (car erwm--repeat-default))
+                   (erwm--input-number settings :repeat-delay #'natnump
+                                       (cdr erwm--repeat-default))))
+      ('pointer
+       (erwm--send connection id 'set-scroll-factor
+                   (erwm--input-number settings :scroll-factor
+                                       #'erwm--not-negative-p 1.0))))))
+
+(defun erwm--not-negative-p (value)
+  "Return non-nil when VALUE is a number not below 0."
+  (and (numberp value) (>= value 0)))
+
+(defun erwm--input-number (settings property valid default)
+  "Return PROPERTY of SETTINGS when VALID says yes, else DEFAULT.
+A negative repeat or scroll factor is a fatal error for river
+\(river_input_device_v1.error), and the repeat takes whole numbers, so
+erwm warns about a bad value and sends DEFAULT."
+  (let ((value (plist-get settings property)))
+    (cond ((null value) default)
+          ((funcall valid value) value)
+          (t (display-warning
+              'erwm (format "erwm-input-config: %S is not valid for %s"
+                            value property))
+             default))))
+
+(defun erwm--configure-input-devices (connection)
+  "Send every input device on CONNECTION its settings again."
+  (maphash (lambda (_id device)
+             (erwm--configure-input-device connection device))
+           (erwm--connection-input-devices connection)))
+
 ;;;; Clipboard
 
 ;; The kill ring and the Wayland clipboard stay in sync whatever has
@@ -2845,6 +2976,35 @@ applies it when the monitor appears; without it, see
 work.  EWM has an option of the same shape (ewm-output-config)."
   :type '(alist :key-type (string :tag "Output")
                 :value-type (plist :options ((:scale number))))
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-input-config nil
+  "Settings of input devices, as an alist of (DEVICE . PLIST).
+DEVICE is a kind, keyboard, mouse, touch or tablet, or the exact name
+river gives a device, such as \"TPPS/2 Elan TrackPoint\"; an entry for
+a name wins over the entry for its kind.  A setting left out keeps
+river's default.  PLIST may hold:
+  :repeat-rate   keys per second, 0 for no repeat (keyboards)
+  :repeat-delay  milliseconds before a held key repeats (keyboards)
+  :scroll-factor how far one scroll step goes, 1.0 by default
+To change one entry and keep the others, write for example
+  (setf (alist-get \\='keyboard erwm-input-config) \\='(:repeat-rate 50))
+A change takes effect at once.  The keyboard layout comes from
+XKB_DEFAULT_LAYOUT and XKB_DEFAULT_OPTIONS where river starts, because
+river takes a keymap only as a file.  EWM has an option of the same
+shape (ewm-input-config)."
+  :type '(alist :key-type (choice (const keyboard) (const mouse)
+                                  (const touch) (const tablet)
+                                  (string :tag "Device name"))
+                :value-type (plist :options
+                                   ((:repeat-rate natnum)
+                                    (:repeat-delay natnum)
+                                    (:scroll-factor number))))
+  :set (lambda (symbol value)
+         (set-default-toplevel-value symbol value)
+         (when erwm--connection
+           (erwm--configure-input-devices erwm--connection)))
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
 

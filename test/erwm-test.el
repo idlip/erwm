@@ -243,7 +243,8 @@ The opcode and the argument types come from the protocol table."
   "Return a RESPOND function that answers like river.
 It answers sync, offers river_window_manager_v1,
 river_xkb_bindings_v1, river_layer_shell_v1, zwlr_output_manager_v1
-and wp_cursor_shape_manager_v1, and answers stop with finished.  MODE `unavailable' answers bind with unavailable, as river
+wp_cursor_shape_manager_v1 and river_input_manager_v1, and answers
+stop with finished.  MODE `unavailable' answers bind with unavailable, as river
 does when another window manager runs; MODE `no-manager' offers no
 global at all."
   (let ((objects (list (cons 1 'wl-display))))
@@ -271,7 +272,9 @@ global at all."
                                     'global 10 "zwlr_output_manager_v1" 4)
              (erwm-test--send-event process (car arguments) 'wl-registry
                                     'global 11 "wp_cursor_shape_manager_v1"
-                                    2)))
+                                    2)
+             (erwm-test--send-event process (car arguments) 'wl-registry
+                                    'global 12 "river_input_manager_v1" 2)))
           ('bind
            (push (cons (nth 3 arguments) (erwm--wire-symbol (nth 1 arguments)))
                  objects)
@@ -536,6 +539,9 @@ sends stop, then destroy."
        (should (gethash '(river-seat-v1 . op-delta)
                         (erwm--connection-listeners connection)))
        (should (erwm--connection-cursor-manager connection))
+       (should (erwm--connection-input-manager connection))
+       (should (gethash '(river-input-device-v1 . done)
+                        (erwm--connection-listeners connection)))
        (should (eq (erwm--object-interface connection manager)
                    'river-window-manager-v1))
        (should (eq erwm--connection connection))
@@ -552,7 +558,7 @@ sends stop, then destroy."
                                   (erwm-test--requests (funcall compositor)))))
        (should (equal (erwm-test--requests (funcall compositor))
                       (list '(1 1) '(1 0) '(2 0) '(2 0) '(2 0) '(2 0) '(2 0)
-                            '(1 0)
+                            '(2 0) '(1 0)
                             (list manager 0) '(1 0) (list manager 1))))))))
 
 (ert-deftest erwm-test-mode-starts-and-stops ()
@@ -2141,6 +2147,69 @@ environment again, and starts no second scope."
         (erwm--set-up-session connection)))
     (should (equal warnings '("Portals and other D-Bus services may not \
 find erwm: No session bus")))))
+
+;;; Input devices
+
+(defun erwm-test--announce-input (connection id type name)
+  "Announce input device ID on CONNECTION with TYPE and NAME, as river does."
+  (erwm--on-input-device connection nil id)
+  (erwm--on-input-device-type connection id type)
+  (erwm--on-input-device-name connection id name)
+  (erwm--on-input-device-done connection id))
+
+(ert-deftest erwm-test-keyboard-repeat ()
+  "A keyboard gets its repeat from its name entry, else its kind's entry,
+else river's own default; a bad value warns and keeps the default."
+  (let ((connection (erwm--connection-create))
+        (sent nil)
+        (warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings))))
+      (erwm-test--with-stub-send sent
+        (let ((erwm-input-config nil))
+          (erwm-test--announce-input connection 20 0 "kbd"))
+        (let ((erwm-input-config '((keyboard :repeat-rate 50))))
+          (erwm-test--announce-input connection 21 0 "kbd"))
+        (let ((erwm-input-config '((keyboard :repeat-rate 50)
+                                   ("kbd" :repeat-delay 300))))
+          (erwm-test--announce-input connection 22 0 "kbd"))
+        (let ((erwm-input-config '((keyboard :repeat-rate -5
+                                             :repeat-delay 2.5))))
+          (erwm-test--announce-input connection 23 0 "kbd"))))
+    (should (equal (reverse sent)
+                   '((20 set-repeat-info 40 400)
+                     (21 set-repeat-info 50 400)
+                     (22 set-repeat-info 40 300)
+                     (23 set-repeat-info 40 400))))
+    (should (= (length warnings) 2))))
+
+(ert-deftest erwm-test-pointer-scroll-factor ()
+  "A pointer gets its scroll factor; a touch device gets nothing."
+  (let ((connection (erwm--connection-create))
+        (erwm-input-config '((mouse :scroll-factor 0.5)))
+        (sent nil))
+    (erwm-test--with-stub-send sent
+      (erwm-test--announce-input connection 20 1 "mouse")
+      (erwm-test--announce-input connection 21 2 "screen"))
+    (should (equal sent '((20 set-scroll-factor 0.5))))))
+
+(ert-deftest erwm-test-input-config-applies-at-once ()
+  "Setting `erwm-input-config' sends every device its settings again;
+a removed device is destroyed and forgotten."
+  (let ((connection (erwm--connection-create))
+        (old (default-toplevel-value 'erwm-input-config))
+        (sent nil))
+    (unwind-protect
+        (erwm-test--with-stub-send sent
+          (erwm-test--announce-input connection 20 0 "kbd")
+          (let ((erwm--connection connection))
+            (customize-set-variable 'erwm-input-config
+                                    '((keyboard :repeat-rate 30))))
+          (should (equal (car sent) '(20 set-repeat-info 30 400)))
+          (erwm--on-input-device-removed connection 20)
+          (should (equal (car sent) '(20 destroy)))
+          (should-not (erwm--find-input-device connection 20)))
+      (set-default-toplevel-value 'erwm-input-config old))))
 
 ;;; Screen sharing
 
