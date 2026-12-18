@@ -2048,10 +2048,18 @@ does not go back to the clipboard (EWM's echo guard)."
           ((> (length data) erwm--clipboard-max-bytes)
            (message "erwm: A %s of %d bytes stays out of the kill ring"
                     type (length data)))
-          ((equal-including-properties entry (car kill-ring)))
+          ((erwm--same-entry-p entry (car kill-ring)))
           (t (let ((interprogram-cut-function nil)
                    (interprogram-paste-function nil))
                (kill-new entry))))))
+
+(defun erwm--same-entry-p (entry front)
+  "Return non-nil if ENTRY repeats FRONT, the front of the kill ring.
+A kill from a buffer comes back from wl-paste without its faces, so
+text compares as text alone; media compares its data too."
+  (and (equal entry front)
+       (equal (get-text-property 0 'erwm-media entry)
+              (get-text-property 0 'erwm-media front))))
 
 (defun erwm--media-entry (type data)
   "Return a kill ring entry for DATA of the MIME TYPE, such as an image.

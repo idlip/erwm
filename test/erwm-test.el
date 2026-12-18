@@ -1940,6 +1940,20 @@ an image becomes a media entry.  The entry never goes back out."
           (should-not sent))
       (delete-process process))))
 
+(ert-deftest erwm-test-clipboard-echo-of-a-kill ()
+  "A kill that comes back from the clipboard without faces is no new entry.
+Another image of the same size is."
+  (let ((kill-ring nil)
+        (kill-ring-yank-pointer nil)
+        (interprogram-cut-function nil)
+        (interprogram-paste-function nil))
+    (kill-new (propertize "hello" 'face 'bold))
+    (erwm--clipboard-add "text/plain;charset=utf-8" "hello")
+    (should (= 1 (length kill-ring)))
+    (erwm--clipboard-add "image/png" "AAAA")
+    (erwm--clipboard-add "image/png" "BBBB")
+    (should (= 3 (length kill-ring)))))
+
 (ert-deftest erwm-test-yank-media-entry ()
   "A media entry goes to the buffer's yank-media handler when it yanks.
 Without a handler, media that is no image yanks as its text."
