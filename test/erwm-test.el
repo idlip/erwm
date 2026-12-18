@@ -1583,15 +1583,19 @@ fullscreen request.  Ending fullscreen sends size and position again."
                  (erwm-test--wait (lambda () (> (finish-count) finishes))))
                (should (= 1 (count 'hide)))
                (setf (erwm--connection-keyboard-held connection) nil)
-               ;; A minibuffer in its frame makes it step aside.
+               ;; A minibuffer in its frame shows the app in its
+               ;; window, so the user sees where it acts; after, it is
+               ;; fullscreen again.
                (cl-letf (((symbol-function 'active-minibuffer-window)
                           (lambda () (minibuffer-window))))
                  (manage)
-                 (erwm-test--wait (lambda () (= 2 (count 'hide)))))
+                 (erwm-test--wait (lambda () (= 1 (count 'exit-fullscreen))))
+                 (erwm-test--wait (lambda ()
+                                    (= 2 (count 'propose-dimensions)))))
+               (should (= 1 (count 'hide)))
                (manage)
-               (erwm-test--wait (lambda () (= 3 (count 'show))))
-               (should (= 1 (count 'fullscreen)))
-               (should (= 0 (count 'exit-fullscreen)))
+               (erwm-test--wait (lambda () (= 2 (count 'fullscreen))))
+               (should (= 2 (count 'inform-fullscreen)))
                (let ((erwm--connection connection))
                  (with-current-buffer "shell - foot"
                    (erwm-fullscreen-toggle)))
@@ -1607,10 +1611,10 @@ fullscreen request.  Ending fullscreen sends size and position again."
                           (lambda (&rest _) '(100 50 1280 720))))
                  (manage)
                  (erwm-test--wait (lambda ()
-                                    (= 1 (count 'exit-fullscreen))))
+                                    (= 2 (count 'exit-fullscreen))))
                  (erwm-test--wait (lambda ()
-                                    (= 2 (count 'propose-dimensions)))))
-               (should (= 1 (count 'inform-not-fullscreen)))))))
+                                    (= 3 (count 'propose-dimensions)))))
+               (should (= 2 (count 'inform-not-fullscreen)))))))
       (set-frame-parameter (selected-frame) 'title old-title)
       (erwm-test--kill-app-buffers)
       (set-window-buffer (selected-window) old-buffer))))
@@ -1647,18 +1651,24 @@ An app's own requests set and clear fullscreen."
     (setf (erwm--connection-keyboard-held connection) t)
     (should (erwm--emacs-has-keyboard-p connection))))
 
-(ert-deftest erwm-test-fullscreen-steps-aside-only-for-its-minibuffer ()
-  "A fullscreen app steps aside only for a minibuffer in its own frame.
+(ert-deftest erwm-test-fullscreen-yields-only-to-its-minibuffer ()
+  "A fullscreen app leaves fullscreen only for a minibuffer in its frame.
 Not without a minibuffer, not for one in another frame, which keeps a
 video on another output in view, and not for one in a popup frame,
 which river draws above it."
   (let ((window (erwm--window-create :fullscreen t))
         (plain (erwm--window-create)))
-    (should-not (erwm--covers-emacs-p window (selected-window)))
+    (should (erwm--fullscreen-app-p window (selected-window)))
+    (should-not (erwm--fullscreen-app-p plain (selected-window)))
     (cl-letf (((symbol-function 'active-minibuffer-window)
                (lambda () (minibuffer-window))))
-      (should (erwm--covers-emacs-p window (selected-window)))
-      (should-not (erwm--covers-emacs-p plain (selected-window)))
+      (should-not (erwm--fullscreen-app-p window (selected-window)))
+      ;; A zoomed frame leaves fullscreen too, so its apps show.
+      (unwind-protect
+          (progn
+            (set-frame-parameter nil 'erwm-zoom t)
+            (should-not (erwm--fullscreen-frame-p (selected-frame))))
+        (set-frame-parameter nil 'erwm-zoom nil))
       (should-not (erwm--minibuffer-covered-p 'other-frame))
       ;; A minibuffer in a child frame counts for its parent frame.
       (cl-letf (((symbol-function 'frame-parent) (lambda (&rest _) 'parent)))
@@ -1666,7 +1676,7 @@ which river draws above it."
       (unwind-protect
           (progn
             (set-frame-parameter nil 'override-redirect t)
-            (should-not (erwm--covers-emacs-p window (selected-window))))
+            (should (erwm--fullscreen-app-p window (selected-window))))
         (set-frame-parameter nil 'override-redirect nil)))))
 
 (ert-deftest erwm-test-zoom-frame ()
@@ -1708,6 +1718,15 @@ the frame leaves fullscreen and is placed again."
                (should (equal (erwm-test--request-arguments
                                compositor frame 'river-window-v1 'fullscreen)
                               (list (list output))))
+               ;; With its minibuffer open, the zoomed frame leaves
+               ;; fullscreen, and takes it again after.
+               (cl-letf (((symbol-function 'active-minibuffer-window)
+                          (lambda () (minibuffer-window))))
+                 (manage)
+                 (erwm-test--wait (lambda () (= 1 (count frame
+                                                         'exit-fullscreen)))))
+               (manage)
+               (erwm-test--wait (lambda () (= 2 (count frame 'fullscreen))))
                ;; An app shown in the zoomed frame is fullscreen too.
                (erwm-test--announce-window compositor manager #xff000004
                                            "foot" "shell")
@@ -1727,9 +1746,9 @@ the frame leaves fullscreen and is placed again."
                             (erwm--find-window connection #xff000004)))
                (should (= 2 (length (window-list))))
                (manage)
-               (erwm-test--wait (lambda () (= 1 (count frame
-                                                       'exit-fullscreen))))
                (erwm-test--wait (lambda () (= 2 (count frame
+                                                       'exit-fullscreen))))
+               (erwm-test--wait (lambda () (= 3 (count frame
                                                        'propose-dimensions))))))))
       (set-frame-parameter (selected-frame) 'title old-title)
       (set-frame-parameter (selected-frame) 'erwm-zoom nil)

@@ -1106,7 +1106,7 @@ A zoomed frame (`erwm-fullscreen-toggle') is fullscreen instead.
 When no frame is free for OUTPUT, ask for a new one."
   (let ((window (erwm--output-frame-window connection output)))
     (cond ((and window
-                (frame-parameter (erwm--window-frame window) 'erwm-zoom))
+                (erwm--fullscreen-frame-p (erwm--window-frame window)))
            (erwm--show-fullscreen connection window output))
           (window
            (erwm--leave-fullscreen connection window)
@@ -1406,12 +1406,9 @@ it again needs no resize."
                                          (erwm--shown-frame-window
                                           connection
                                           (window-frame emacs-window)))))
-                 (cond ((or (not frame-window)
-                            (erwm--covers-emacs-p window emacs-window))
+                 (cond ((not frame-window)
                         (erwm--hide-app connection window))
-                       ((or (erwm--window-fullscreen window)
-                            (frame-parameter (window-frame emacs-window)
-                                             'erwm-zoom))
+                       ((erwm--fullscreen-app-p window emacs-window)
                         (erwm--show-fullscreen
                          connection window
                          (erwm--output-under
@@ -1423,16 +1420,23 @@ it again needs no resize."
                                                        frame-window)))))))
            (erwm--connection-windows connection)))
 
-(defun erwm--covers-emacs-p (window emacs-window)
-  "Return non-nil when the app WINDOW would cover a minibuffer in use.
-That is a fullscreen app, shown in EMACS-WINDOW, whose frame shows
-the active minibuffer (`erwm--minibuffer-covered-p').  erwm hides it
-then, as D6 asks; river keeps it fullscreen, so it comes back with no
-resize.  Keys alone, such as a prefix key, leave it in view (owner's
-choice)."
+(defun erwm--fullscreen-app-p (window emacs-window)
+  "Return non-nil when the app WINDOW, shown in EMACS-WINDOW, is fullscreen now.
+It is when its buffer wants fullscreen or its frame is zoomed, and the
+frame may be fullscreen (`erwm--fullscreen-frame-p').  Otherwise it
+shows in its window, so the user sees where the minibuffer acts
+\(owner's choice), at the cost of a resize there and back."
   (and (or (erwm--window-fullscreen window)
            (frame-parameter (window-frame emacs-window) 'erwm-zoom))
-       (erwm--minibuffer-covered-p (window-frame emacs-window))))
+       (not (erwm--minibuffer-covered-p (window-frame emacs-window)))))
+
+(defun erwm--fullscreen-frame-p (frame)
+  "Return non-nil when the zoomed FRAME may be fullscreen now.
+Not while a minibuffer shows in it: then nothing in FRAME is
+fullscreen, so its apps show tiled above it and the minibuffer is in
+view.  Keys alone, such as a prefix key, change nothing."
+  (and (frame-parameter frame 'erwm-zoom)
+       (not (erwm--minibuffer-covered-p frame))))
 
 (defun erwm--minibuffer-covered-p (frame)
   "Return non-nil when the active minibuffer shows in FRAME or its child.
