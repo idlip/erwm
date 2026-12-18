@@ -233,6 +233,22 @@ erwm asks each new app to draw no title bar or border of its own, so an app show
 - vertico, consult, embark and marginalia: through standard completion.
 - mini-frame (GNU ELPA): a minibuffer that pops up over fullscreen apps. Set =(override-redirect . t)= in =mini-frame-show-parameters= and =mini-frame-detach-on-hide= to nil.
 
+* Design
+
+How erwm is built, and why:
+
+- *river does the hard part.* Drawing the screen, input devices, Xwayland and the Wayland protocols run in river's own process. erwm is only the window manager: it decides placement, focus and keys through river's window management protocol. An Emacs crash leaves river and every app running.
+- *Pure Emacs Lisp.* erwm speaks the Wayland wire protocol itself. There is no dynamic module, no C or Rust and no build step. erwm depends only on river's published protocol files, never on river's internals.
+- *One Emacs process.* erwm runs in the Emacs that shows the frames. Each piece of state (focus, layout, fullscreen) has one owner, so two parts can never disagree about it.
+- *Emacs native.* Placement is =display-buffer=, choices are =completing-read=, the clipboard is the kill ring, workspaces are tabs, settings are user options. Completion packages work through standard completion metadata, never through a hard dependency.
+- *Built-ins first.* erwm needs nothing but Emacs. It uses built-in libraries such as =cl-lib= and =dbus.el=; another library comes in only when it removes real code or risk.
+- *Small, with batteries.* The defaults are chosen so a new user can daily drive at once. A feature comes in only with an essential purpose (YAGNI); a nice idea alone is not enough.
+- *Fail loudly, keep running.* A bad setting gives a warning before it reaches river, where it would end the session. An error in erwm's own code gives a warning, and the session goes on.
+- *Code is documentation.* Each function is short and named in full words. Each docstring says where its idea comes from (a protocol, river's source, another window manager) and where erwm differs, and why.
+- *Tested.* The tests run against recorded and hand-written protocol events, with no compositor. Each guard in the code is proven by breaking it and seeing a test fail. Each feature runs by hand in river before this file documents it.
+
+erwm learned from other projects, and credits them in its docstrings: [[https://github.com/thkoch2001/rau][rau]] and reka (Emacs on river), EWM (Emacs as a Wayland compositor), EXWM (Emacs on X), gliver, the Janet river window managers, tinyrwm and niri.
+
 * Options
 
 | Option                      | Default                                      | Takes effect           |
