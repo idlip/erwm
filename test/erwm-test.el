@@ -1594,23 +1594,94 @@ fullscreen request.  Ending fullscreen sends size and position again."
       (set-window-buffer (selected-window) old-buffer))))
 
 (ert-deftest erwm-test-fullscreen-toggle-and-requests ()
-  "The command refuses without erwm or outside an app buffer.
+  "The command refuses without erwm, and in a floating frame.
 An app's own requests set and clear fullscreen."
   (let ((erwm--connection nil))
     (should (equal (cadr (should-error (erwm-fullscreen-toggle)
                                        :type 'user-error))
                    "erwm: Not running")))
   (let ((erwm--connection (erwm--connection-create)))
-    (with-temp-buffer
-      (should (equal (cadr (should-error (erwm-fullscreen-toggle)
-                                         :type 'user-error))
-                     "erwm: Not an app buffer")))
+    (unwind-protect
+        (with-temp-buffer
+          (set-frame-parameter nil 'erwm-floating '(0 0 10 10))
+          (should (equal (cadr (should-error (erwm-fullscreen-toggle)
+                                             :type 'user-error))
+                         "erwm: A floating frame cannot zoom")))
+      (set-frame-parameter nil 'erwm-floating nil))
     (let ((window (erwm--window-create :id 9)))
       (puthash 9 window (erwm--connection-windows erwm--connection))
       (erwm--on-fullscreen-requested erwm--connection 9 nil)
       (should (erwm--window-fullscreen window))
       (erwm--on-exit-fullscreen-requested erwm--connection 9)
       (should-not (erwm--window-fullscreen window)))))
+
+(ert-deftest erwm-test-zoom-frame ()
+  "On a buffer that is not an app, the command zooms the frame.
+Only the selected window stays and the frame goes fullscreen; an app
+shown there is fullscreen too.  Run again, the layout comes back and
+the frame leaves fullscreen and is placed again."
+  (let ((old-title (frame-parameter (selected-frame) 'title))
+        (old-config (current-window-configuration))
+        (notes (generate-new-buffer "notes")))
+    (unwind-protect
+        (erwm-test--with-fake-compositor
+         (lambda (connection compositor)
+           (let ((manager (erwm-test--manager connection))
+                 (output #xff000001)
+                 (frame #xff000003)
+                 (erwm--connection connection))
+             (cl-flet ((count (id request)
+                         (length (erwm-test--request-arguments
+                                  compositor id 'river-window-v1 request)))
+                       (manage ()
+                         (erwm-test--send-event compositor manager
+                                                'river-window-manager-v1
+                                                'manage-start)))
+               (erwm-test--send-event compositor manager
+                                      'river-window-manager-v1 'output output)
+               (erwm-test--send-event compositor output 'river-output-v1
+                                      'dimensions 1280 720)
+               (erwm-test--announce-frame connection compositor manager frame)
+               (erwm-test--wait (lambda () (= 1 (count frame 'show))))
+               (delete-other-windows)
+               (switch-to-buffer notes)
+               (split-window)
+               (with-current-buffer notes
+                 (erwm-fullscreen-toggle))
+               (should (= 1 (length (window-list))))
+               (manage)
+               (erwm-test--wait (lambda () (= 1 (count frame 'fullscreen))))
+               (should (equal (erwm-test--request-arguments
+                               compositor frame 'river-window-v1 'fullscreen)
+                              (list (list output))))
+               ;; An app shown in the zoomed frame is fullscreen too.
+               (erwm-test--announce-window compositor manager #xff000004
+                                           "foot" "shell")
+               (erwm-test--wait (lambda () (= 1 (count #xff000004
+                                                       'fullscreen))))
+               ;; river shows only the top fullscreen window: the app
+               ;; goes above the zoomed frame.
+               (should (erwm-test--request-arguments
+                        compositor
+                        (erwm--window-node (erwm--find-window connection
+                                                              #xff000004))
+                        'river-node-v1 'place-top))
+               ;; In a zoomed frame the command unzooms, even on an app.
+               (with-current-buffer "shell - foot"
+                 (erwm-fullscreen-toggle))
+               (should-not (erwm--window-fullscreen
+                            (erwm--find-window connection #xff000004)))
+               (should (= 2 (length (window-list))))
+               (manage)
+               (erwm-test--wait (lambda () (= 1 (count frame
+                                                       'exit-fullscreen))))
+               (erwm-test--wait (lambda () (= 2 (count frame
+                                                       'propose-dimensions))))))))
+      (set-frame-parameter (selected-frame) 'title old-title)
+      (set-frame-parameter (selected-frame) 'erwm-zoom nil)
+      (erwm-test--kill-app-buffers)
+      (set-window-configuration old-config)
+      (kill-buffer notes))))
 
 (ert-deftest erwm-test-border-color-falls-back ()
   "Without a background on its face, the border takes the divider colour."

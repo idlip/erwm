@@ -1102,9 +1102,14 @@ src/lib.rs)."
 
 (defun erwm--place-frame (connection output)
   "Show a frame over OUTPUT on CONNECTION, at the bottom of the stack.
+A zoomed frame (`erwm-fullscreen-toggle') is fullscreen instead.
 When no frame is free for OUTPUT, ask for a new one."
   (let ((window (erwm--output-frame-window connection output)))
-    (cond (window
+    (cond ((and window
+                (frame-parameter (erwm--window-frame window) 'erwm-zoom))
+           (erwm--show-fullscreen connection window output))
+          (window
+           (erwm--leave-fullscreen connection window)
            (when (erwm--place-window window (erwm--output-x output)
                                      (erwm--output-y output)
                                      (erwm--output-width output)
@@ -1403,7 +1408,9 @@ it again needs no resize."
                                           (window-frame emacs-window)))))
                  (cond ((not frame-window)
                         (erwm--hide-app connection window))
-                       ((erwm--window-fullscreen window)
+                       ((or (erwm--window-fullscreen window)
+                            (frame-parameter (window-frame emacs-window)
+                                             'erwm-zoom))
                         (erwm--show-fullscreen
                          connection window
                          (erwm--output-under
@@ -1416,10 +1423,12 @@ it again needs no resize."
            (erwm--connection-windows connection)))
 
 (defun erwm--show-fullscreen (connection window output)
-  "Show the app WINDOW on CONNECTION fullscreen on OUTPUT.
-river owns the geometry and puts the app in its fullscreen layer,
-above the frames and the floats (river_window_v1.fullscreen).  erwm
-also tells the app, so it may change its looks (inform_fullscreen).
+  "Show WINDOW on CONNECTION fullscreen on OUTPUT.
+WINDOW is an app, or the frame of a zoom (`erwm-fullscreen-toggle').
+river owns the geometry and puts it in its fullscreen layer, above
+the frames and the floats (river_window_v1.fullscreen), and shows
+only the top fullscreen window of an output, so erwm raises it.  erwm
+also tells the window, so it may change its looks (inform_fullscreen).
 The box becomes the output's, so focus and hiding work as for any
 shown app."
   (let ((id (erwm--window-id window))
@@ -1428,6 +1437,7 @@ shown app."
       (erwm--send connection id 'fullscreen (erwm--output-id output))
       (unless shown
         (erwm--send connection id 'inform-fullscreen))
+      (erwm--send connection (erwm--window-node-id window) 'place-top)
       (setf (erwm--window-fullscreen-output window) (erwm--output-id output)))
     (unless (erwm--window-box window)
       (erwm--send connection id 'show))
@@ -1881,20 +1891,43 @@ the same way (ewm-display-buffer-floating)."
 
 ;;;###autoload
 (defun erwm-fullscreen-toggle ()
-  "Make the app of the selected window fullscreen, or end that.
-Fullscreen belongs to the app's buffer: the app covers the output
-whenever a window shows its buffer, and leaving that buffer or tab
-hides it until it shows again (owner's D6 choice).  river's own
-fullscreen puts the app above panels and floats, as niri does."
+  "Make the selected window fullscreen, or end that.
+For an app, fullscreen belongs to its buffer: the app covers the
+output whenever a window shows its buffer, and leaving that buffer or
+tab hides it until it shows again (owner's D6 choice).  For any other
+buffer, the frame zooms: only the selected window stays, and the frame
+covers the output; this is frame state.  Run again in a zoomed frame,
+it brings the frame's windows back.  river's own fullscreen puts
+either above panels and floats, as niri does."
   (interactive)
   (unless erwm--connection
     (user-error "erwm: Not running"))
-  (unless erwm--app
-    (user-error "erwm: Not an app buffer"))
-  (setf (erwm--window-fullscreen erwm--app)
-        (not (erwm--window-fullscreen erwm--app)))
+  (cond ((frame-parameter nil 'erwm-zoom)
+         (erwm--unzoom (selected-frame)))
+        (erwm--app
+         (setf (erwm--window-fullscreen erwm--app)
+               (not (erwm--window-fullscreen erwm--app))))
+        ((frame-parameter nil 'erwm-floating)
+         (user-error "erwm: A floating frame cannot zoom"))
+        (t
+         (erwm--zoom (selected-frame))))
   (erwm--send erwm--connection (erwm--connection-manager erwm--connection)
               'manage-dirty))
+
+(defun erwm--zoom (frame)
+  "Keep the window layout of FRAME, and show only its selected window.
+The layout lives in the frame parameter erwm-zoom; `erwm--unzoom'
+brings it back.  An app shown in a zoomed frame is fullscreen too
+\(`erwm--manage-placement'), because river shows only the top
+fullscreen window of an output."
+  (set-frame-parameter frame 'erwm-zoom (current-window-configuration frame))
+  (delete-other-windows (frame-selected-window frame)))
+
+(defun erwm--unzoom (frame)
+  "Bring back the window layout FRAME had before its zoom."
+  (let ((layout (frame-parameter frame 'erwm-zoom)))
+    (set-frame-parameter frame 'erwm-zoom nil)
+    (set-window-configuration layout)))
 
 ;;;###autoload
 (defun erwm-floating-toggle ()
