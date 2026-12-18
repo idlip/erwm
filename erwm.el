@@ -270,6 +270,8 @@ its interface: erwm keeps window data in its own tables."
                :documentation "Id of each seat's river_layer_shell_seat_v1.")
   (default-output nil
                   :documentation "Id of the output layer surfaces open on.")
+  (layer-exclusive nil
+                   :documentation "Non-nil while a layer surface holds the keys.")
   (keys (make-hash-table)
         :documentation "(SEAT . EVENT) of each river_xkb_binding_v1, by id.")
   (new-keys nil :documentation "Ids of key bindings not enabled yet.")
@@ -694,6 +696,7 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (erwm--add-app-listeners connection)
           (erwm--add-output-listeners connection)
           (erwm--add-key-listeners connection)
+          (erwm--add-layer-listeners connection)
           (erwm--tag-frames connection (erwm--emacs-frames))
           (setf (erwm--connection-manager connection)
                 (erwm--bind connection 'river-window-manager-v1))
@@ -1639,12 +1642,45 @@ minibuffer is active or a global key holds the keyboard
 \(`erwm--on-key-pressed'); otherwise it is the frame.  rau and reka
 follow the same rule (rau.el, reka.el).  river never reports focus
 back, so there is no echo loop.  focus_window is window management
-state (river_seat_v1.focus_window)."
+state (river_seat_v1.focus_window).  While a layer surface holds the
+keys alone, erwm sends nothing: river ignores the window manager's
+focus requests until it sends focus_none (river_layer_shell_seat_v1).
+A non-exclusive one, such as a launcher, keeps the keys until the user
+acts in Emacs, because erwm sends focus only when its target changes
+or the user clicks (`erwm--on-window-interaction'); rijan and ashrwm
+follow the same rule."
   (let ((window (erwm--focus-target connection)))
-    (when (and window (not (eq window (erwm--connection-focused connection))))
+    (when (and window
+               (not (eq window (erwm--connection-focused connection)))
+               (not (erwm--connection-layer-exclusive connection)))
       (dolist (seat (erwm--connection-seats connection))
         (erwm--send connection seat 'focus-window (erwm--window-id window)))
       (setf (erwm--connection-focused connection) window))))
+
+(defun erwm--add-layer-listeners (connection)
+  "Listen on CONNECTION to layer surfaces taking and giving back the keys."
+  (erwm--add-listener connection 'river-layer-shell-seat-v1 'focus-exclusive
+                      #'erwm--on-layer-focus-exclusive)
+  (erwm--add-listener connection 'river-layer-shell-seat-v1
+                      'focus-non-exclusive #'erwm--on-layer-focus-non-exclusive)
+  (erwm--add-listener connection 'river-layer-shell-seat-v1 'focus-none
+                      #'erwm--on-layer-focus-none))
+
+(defun erwm--on-layer-focus-exclusive (connection _layer-seat)
+  "Note on CONNECTION that a layer surface holds the keys alone."
+  (setf (erwm--connection-layer-exclusive connection) t))
+
+(defun erwm--on-layer-focus-non-exclusive (connection _layer-seat)
+  "Note on CONNECTION that a layer surface no longer holds the keys alone.
+It keeps them until the user acts in Emacs (`erwm--manage-focus')."
+  (setf (erwm--connection-layer-exclusive connection) nil))
+
+(defun erwm--on-layer-focus-none (connection _layer-seat)
+  "Send erwm's focus again on CONNECTION: no layer surface has the keys.
+river leaves focus to the window manager then; rau gives it back to the
+last window too (rau-be.el)."
+  (setf (erwm--connection-layer-exclusive connection) nil
+        (erwm--connection-focused connection) nil))
 
 (defun erwm--focus-target (connection)
   "Return the `erwm--window' that should have the keys on CONNECTION."
@@ -1670,9 +1706,13 @@ or the minibuffer is active."
 ID is a window on CONNECTION.  river does not move keyboard focus on
 a click: it reports the click and leaves focus to the window manager
 \(river_seat_v1.window_interaction).  Focus then follows the selected
-window in the manage sequence that comes next."
+window in the manage sequence that comes next.  erwm forgets which
+window it focused, so a click sends focus again even to that window:
+that is how a click takes the keys back from a launcher that holds
+them non-exclusively."
   (let* ((window (erwm--find-window connection id))
          (emacs-window (and window (erwm--app-emacs-window window))))
+    (setf (erwm--connection-focused connection) nil)
     (when emacs-window
       (select-window emacs-window))))
 

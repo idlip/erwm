@@ -588,6 +588,7 @@ Return the manager's id."
     (erwm--add-app-listeners connection)
     (erwm--add-output-listeners connection)
     (erwm--add-key-listeners connection)
+    (erwm--add-layer-listeners connection)
     manager))
 
 (defun erwm-test--opcode (interface request)
@@ -1603,6 +1604,90 @@ once.  Removing a seat or an output destroys its layer object."
                           compositor layer-seat
                           'river-layer-shell-seat-v1 'destroy)))))))
       (set-frame-parameter (selected-frame) 'title old-title))))
+
+(ert-deftest erwm-test-layer-surface-keeps-focus ()
+  "erwm leaves the keys with a layer surface that holds them.
+An exclusive one keeps them until focus_none; a non-exclusive one
+until the user clicks a window."
+  (let ((old-title (frame-parameter (selected-frame) 'title))
+        (old-config (current-window-configuration)))
+    (unwind-protect
+        (erwm-test--with-fake-compositor
+         (lambda (connection compositor)
+           (let ((manager (erwm-test--manager connection))
+                 (seat #xff000002)
+                 (frame #xff000003)
+                 (app #xff000004))
+             (cl-flet ((focuses ()
+                         (erwm-test--request-arguments
+                          compositor seat 'river-seat-v1 'focus-window))
+                       (finishes ()
+                         (cl-count (list manager (erwm-test--opcode
+                                                  'river-window-manager-v1
+                                                  'manage-finish))
+                                   (erwm-test--requests compositor)
+                                   :test #'equal))
+                       (layer-event (event)
+                         (erwm-test--send-event
+                          compositor (gethash seat (erwm--connection-layer-seats
+                                                    connection))
+                          'river-layer-shell-seat-v1 event)))
+               (cl-flet ((manage ()
+                           (let ((before (finishes)))
+                             (erwm-test--send-event compositor manager
+                                                    'river-window-manager-v1
+                                                    'manage-start)
+                             (erwm-test--wait (lambda ()
+                                                (> (finishes) before))))))
+                 (erwm-test--send-event compositor manager
+                                        'river-window-manager-v1 'output
+                                        #xff000001)
+                 (erwm-test--send-event compositor manager
+                                        'river-window-manager-v1 'seat seat)
+                 (erwm-test--announce-frame connection compositor manager
+                                            frame)
+                 (erwm-test--announce-window compositor manager app "foot"
+                                             "shell")
+                 (erwm-test--wait (lambda () (equal (car (last (focuses)))
+                                                    (list app))))
+                 (let ((count (length (focuses)))
+                       (app-window (selected-window)))
+                   ;; Exclusive: no focus request, even when the target
+                   ;; changes.
+                   (layer-event 'focus-exclusive)
+                   (select-window (split-window))
+                   (switch-to-buffer "*scratch*")
+                   (manage)
+                   (should (= count (length (focuses))))
+                   ;; focus_none: erwm sends its focus again, even to
+                   ;; the window it had before.
+                   (select-window app-window)
+                   (layer-event 'focus-none)
+                   (manage)
+                   (should (= (1+ count) (length (focuses))))
+                   (should (equal (car (last (focuses))) (list app)))
+                   ;; Non-exclusive: kept until the user acts; a click,
+                   ;; even on the focused app, takes the keys back.
+                   (setq count (length (focuses)))
+                   (layer-event 'focus-non-exclusive)
+                   (manage)
+                   (should (= count (length (focuses))))
+                   (erwm-test--send-event compositor seat 'river-seat-v1
+                                          'window-interaction app)
+                   (manage)
+                   (should (= (1+ count) (length (focuses))))
+                   (should (equal (car (last (focuses))) (list app)))
+                   ;; From exclusive to non-exclusive: a click works again.
+                   (setq count (length (focuses)))
+                   (layer-event 'focus-exclusive)
+                   (layer-event 'focus-non-exclusive)
+                   (erwm-test--send-event compositor seat 'river-seat-v1
+                                          'window-interaction app)
+                   (manage)
+                   (should (= (1+ count) (length (focuses))))))))))
+      (set-frame-parameter (selected-frame) 'title old-title)
+      (erwm-test--kill-app-buffers)
+      (set-window-configuration old-config))))
 
 (ert-deftest erwm-test-float-centred-in-free-area ()
   "A float is centred in the area panels leave, not on the whole output."
