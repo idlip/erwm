@@ -265,6 +265,11 @@ its interface: erwm keeps window data in its own tables."
            :documentation "The `erwm--output' of each river output, by id.")
   (seats nil :documentation "Ids of the river_seat_v1 objects.")
   (xkb-bindings nil :documentation "Id of the river_xkb_bindings_v1 object.")
+  (layer-shell nil :documentation "Id of the river_layer_shell_v1 object.")
+  (layer-seats (make-hash-table)
+               :documentation "Id of each seat's river_layer_shell_seat_v1.")
+  (default-output nil
+                  :documentation "Id of the output layer surfaces open on.")
   (keys (make-hash-table)
         :documentation "(SEAT . EVENT) of each river_xkb_binding_v1, by id.")
   (new-keys nil :documentation "Ids of key bindings not enabled yet.")
@@ -663,6 +668,7 @@ return as soon as data comes: Info node `(elisp)Accepting Output'."
                                      #'erwm--manage-placement
                                      #'erwm--manage-left-floats
                                      #'erwm--manage-focus
+                                     #'erwm--manage-default-output
                                      #'erwm--manage-keys)
   "Functions to call with the connection in each manage sequence.
 They may change window management state and rendering state.  When
@@ -693,6 +699,8 @@ roundtrip lets river's unavailable event arrive before erwm returns."
                 (erwm--bind connection 'river-window-manager-v1))
           (setf (erwm--connection-xkb-bindings connection)
                 (erwm--bind connection 'river-xkb-bindings-v1))
+          (setf (erwm--connection-layer-shell connection)
+                (erwm--bind connection 'river-layer-shell-v1))
           (erwm--roundtrip connection erwm--answer-seconds)
           (setq erwm--connection connection)
           (add-hook 'window-state-change-functions #'erwm--on-window-change)
@@ -1059,7 +1067,10 @@ sequence, so erwm asks for one with manage_dirty."
   (height 0 :documentation "Height in logical pixels.")
   (window nil :documentation "The `erwm--window' of its frame, or nil.")
   (frame-requested nil
-                   :documentation "Non-nil while a new frame is on its way."))
+                   :documentation "Non-nil while a new frame is on its way.")
+  (layer nil :documentation "Id of its river_layer_shell_output_v1.")
+  (free-area nil
+             :documentation "(X Y WIDTH HEIGHT) that panels leave, or nil."))
 
 (defvar erwm--frame-token-count 0
   "Number of frame title tokens handed out, to keep them unique.")
@@ -1074,6 +1085,8 @@ sequence, so erwm asks for one with manage_dirty."
                       #'erwm--on-output-dimensions)
   (erwm--add-listener connection 'river-output-v1 'removed
                       #'erwm--on-output-removed)
+  (erwm--add-listener connection 'river-layer-shell-output-v1
+                      'non-exclusive-area #'erwm--on-free-area)
   (erwm--add-listener connection 'river-window-manager-v1 'seat
                       #'erwm--on-seat)
   (erwm--add-listener connection 'river-seat-v1 'removed
@@ -1110,10 +1123,8 @@ When no frame is free for OUTPUT, ask for a new one."
            (erwm--show-fullscreen connection window output))
           (window
            (erwm--leave-fullscreen connection window)
-           (when (erwm--place-window window (erwm--output-x output)
-                                     (erwm--output-y output)
-                                     (erwm--output-width output)
-                                     (erwm--output-height output))
+           (when (apply #'erwm--place-window window
+                        (erwm--output-free-box output))
              (erwm--send connection (erwm--window-node-id window)
                          'place-bottom)))
           ((not (erwm--output-frame-requested output))
@@ -1171,20 +1182,22 @@ full."
 SIZE is the (WIDTH . HEIGHT) its app should get, or nil for half the
 output, as EXWM gives an app with no size (exwm-floating--set-floating).
 DECORATION is the (WIDTH . HEIGHT) the frame adds around the body of
-its window.  The frame is never larger than the output, as in EXWM.
+its window.  The frame is never larger than the area panels leave
+on OUTPUT (`erwm--output-free-box'), as in EXWM.
 POSITION is the (X . Y) of the frame on OUTPUT, or nil to center it
 there."
-  (let* ((output-width (erwm--output-width output))
-         (output-height (erwm--output-height output))
-         (width (min output-width
-                     (+ (car decoration) (or (car size) (/ output-width 2)))))
-         (height (min output-height
+  (let* ((area (erwm--output-free-box output))
+         (area-width (nth 2 area))
+         (area-height (nth 3 area))
+         (width (min area-width
+                     (+ (car decoration) (or (car size) (/ area-width 2)))))
+         (height (min area-height
                       (+ (cdr decoration)
-                         (or (cdr size) (/ output-height 2))))))
-    (list (+ (erwm--output-x output)
-             (or (car position) (/ (- output-width width) 2)))
-          (+ (erwm--output-y output)
-             (or (cdr position) (/ (- output-height height) 2)))
+                         (or (cdr size) (/ area-height 2))))))
+    (list (+ (nth 0 area)
+             (or (car position) (/ (- area-width width) 2)))
+          (+ (nth 1 area)
+             (or (cdr position) (/ (- area-height height) 2)))
           width height)))
 
 (defun erwm--frame-decoration (frame)
@@ -1334,9 +1347,35 @@ Then give the frame its own title back."
       (set-frame-parameter (car entry) 'title (cdr entry)))))
 
 (defun erwm--on-output (connection _manager id)
-  "Keep a record of the new river output ID on CONNECTION."
-  (puthash id (erwm--output-create :id id)
+  "Keep a record of the new river output ID on CONNECTION.
+erwm also asks for its layer shell object, which reports the area
+panels leave (`erwm--on-free-area'), as rau does (rau-be.el)."
+  (puthash id (erwm--output-create
+               :id id
+               :layer (erwm--send connection
+                                  (erwm--connection-layer-shell connection)
+                                  'get-output id))
            (erwm--connection-outputs connection)))
+
+(defun erwm--on-free-area (connection layer x y width height)
+  "Store the area X Y WIDTH HEIGHT that panels leave on an output.
+LAYER is the output's river_layer_shell_output_v1 on CONNECTION.  The
+area is in river's global coordinates; river sends it when it
+changes, before a manage sequence
+\(river_layer_shell_output_v1.non_exclusive_area)."
+  (cl-loop for output being the hash-values
+           of (erwm--connection-outputs connection)
+           when (eql (erwm--output-layer output) layer)
+           do (setf (erwm--output-free-area output)
+                    (list x y width height))))
+
+(defun erwm--output-free-box (output)
+  "Return the (X Y WIDTH HEIGHT) of OUTPUT that panels leave free.
+Before river reports that area, the whole output.  rau, rijan and
+ashrwm fall back the same way."
+  (or (erwm--output-free-area output)
+      (list (erwm--output-x output) (erwm--output-y output)
+            (erwm--output-width output) (erwm--output-height output))))
 
 (defun erwm--on-output-position (connection id x y)
   "Store the position X Y of the output ID on CONNECTION."
@@ -1351,22 +1390,47 @@ Then give the frame its own title back."
           (erwm--output-height output) height)))
 
 (defun erwm--on-output-removed (connection id)
-  "Forget the output ID on CONNECTION and destroy it."
+  "Forget the output ID on CONNECTION and destroy it with its layer object.
+The layer object is erwm's id, so river answers its destroy with
+delete_id (`erwm--on-delete-id')."
+  (let ((output (gethash id (erwm--connection-outputs connection))))
+    (erwm--send connection (erwm--output-layer output) 'destroy))
   (remhash id (erwm--connection-outputs connection))
   (erwm--destroy-object connection id))
 
 (defun erwm--on-seat (connection _manager id)
-  "Keep the new seat ID on CONNECTION, focus again, and bind its keys."
+  "Keep the new seat ID on CONNECTION, focus again, and bind its keys.
+erwm also asks for its layer shell object, which tells when a panel
+or launcher takes the keyboard."
   (push id (erwm--connection-seats connection))
   (setf (erwm--connection-focused connection) nil)
+  (puthash id (erwm--send connection (erwm--connection-layer-shell connection)
+                          'get-seat id)
+           (erwm--connection-layer-seats connection))
   (erwm--bind-keys connection id))
 
 (defun erwm--on-seat-removed (connection id)
-  "Forget the seat ID on CONNECTION and destroy it with its keys."
+  "Forget the seat ID on CONNECTION and destroy it with its objects."
   (setf (erwm--connection-seats connection)
         (delq id (erwm--connection-seats connection)))
   (erwm--unbind-keys connection id)
+  (erwm--send connection (gethash id (erwm--connection-layer-seats connection))
+              'destroy)
+  (remhash id (erwm--connection-layer-seats connection))
   (erwm--destroy-object connection id))
+
+(defun erwm--manage-default-output (connection)
+  "Make the output of the selected frame on CONNECTION the default one.
+Layer surfaces that name no output, such as a launcher, then open
+where the user works.  rau picks the focused frame's output too
+\(rau-be.el).  set_default is window management state, sent only
+when the output changes (river_layer_shell_output_v1.set_default)."
+  (let ((output (erwm--frame-output connection (selected-frame))))
+    (when (and output (not (eql (erwm--output-id output)
+                                (erwm--connection-default-output connection))))
+      (erwm--send connection (erwm--output-layer output) 'set-default)
+      (setf (erwm--connection-default-output connection)
+            (erwm--output-id output)))))
 
 ;;;; Placing apps
 

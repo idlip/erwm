@@ -231,8 +231,9 @@ The opcode and the argument types come from the protocol table."
 
 (defun erwm-test--fake-river (&optional mode)
   "Return a RESPOND function that answers like river.
-It answers sync, offers river_window_manager_v1 and
-river_xkb_bindings_v1, and answers stop with finished.  MODE `unavailable' answers bind with unavailable, as river
+It answers sync, offers river_window_manager_v1,
+river_xkb_bindings_v1 and river_layer_shell_v1, and answers stop with
+finished.  MODE `unavailable' answers bind with unavailable, as river
 does when another window manager runs; MODE `no-manager' offers no
 global at all."
   (let ((objects (list (cons 1 'wl-display))))
@@ -253,7 +254,9 @@ global at all."
              (erwm-test--send-event process (car arguments) 'wl-registry
                                     'global 7 "river_window_manager_v1" 6)
              (erwm-test--send-event process (car arguments) 'wl-registry
-                                    'global 8 "river_xkb_bindings_v1" 3)))
+                                    'global 8 "river_xkb_bindings_v1" 3)
+             (erwm-test--send-event process (car arguments) 'wl-registry
+                                    'global 9 "river_layer_shell_v1" 1)))
           ('bind
            (push (cons (nth 3 arguments) (erwm--wire-symbol (nth 1 arguments)))
                  objects)
@@ -496,7 +499,7 @@ The next event still reaches its listener."
                           (member (list manager 1)
                                   (erwm-test--requests (funcall compositor)))))
        (should (equal (erwm-test--requests (funcall compositor))
-                      (list '(1 1) '(1 0) '(2 0) '(2 0) '(1 0)
+                      (list '(1 1) '(1 0) '(2 0) '(2 0) '(2 0) '(1 0)
                             (list manager 0) '(1 0) (list manager 1))))))))
 
 (ert-deftest erwm-test-mode-starts-and-stops ()
@@ -579,6 +582,8 @@ Return the manager's id."
     (setf (erwm--connection-manager connection) manager)
     (setf (erwm--connection-xkb-bindings connection)
           (erwm--send connection 2 'bind 8 "river_xkb_bindings_v1" 3))
+    (setf (erwm--connection-layer-shell connection)
+          (erwm--send connection 2 'bind 9 "river_layer_shell_v1" 1))
     (erwm--add-manager-listeners connection)
     (erwm--add-app-listeners connection)
     (erwm--add-output-listeners connection)
@@ -1517,6 +1522,94 @@ stays too.  The buffer keeps the float's size."
       (set-window-configuration config)
       (kill-buffer app)
       (kill-buffer plain))))
+
+;;; Layer shell
+
+(ert-deftest erwm-test-frame-covers-free-area ()
+  "Each output and seat gets a layer shell object; the frame covers the area
+panels leave.  Layer surfaces open on the selected frame's output, set
+once.  Removing a seat or an output destroys its layer object."
+  (let ((old-title (frame-parameter (selected-frame) 'title)))
+    (unwind-protect
+        (erwm-test--with-fake-compositor
+         (lambda (connection compositor)
+           (let* ((manager (erwm-test--manager connection))
+                  (layer-shell (erwm--connection-layer-shell connection))
+                  (output #xff000001)
+                  (seat #xff000002)
+                  (frame #xff000003))
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'output output)
+             (erwm-test--send-event compositor output 'river-output-v1
+                                    'dimensions 1280 720)
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'seat seat)
+             (erwm-test--wait (lambda ()
+                                (erwm-test--request-arguments
+                                 compositor layer-shell
+                                 'river-layer-shell-v1 'get-seat)))
+             (let ((layer (erwm--output-layer
+                           (gethash output (erwm--connection-outputs
+                                            connection)))))
+               (should (equal (cdr (car (erwm-test--request-arguments
+                                         compositor layer-shell
+                                         'river-layer-shell-v1 'get-output)))
+                              (list output)))
+               (erwm-test--send-event compositor layer
+                                      'river-layer-shell-output-v1
+                                      'non-exclusive-area 0 30 1280 690)
+               (erwm-test--announce-frame connection compositor manager frame)
+               (erwm-test--wait (lambda ()
+                                  (erwm-test--request-arguments
+                                   compositor frame 'river-window-v1
+                                   'propose-dimensions)))
+               (should (equal (erwm-test--request-arguments
+                               compositor frame 'river-window-v1
+                               'propose-dimensions)
+                              '((1280 690))))
+               (should (equal (erwm-test--request-arguments
+                               compositor
+                               (erwm--window-node
+                                (erwm--find-window connection frame))
+                               'river-node-v1 'set-position)
+                              '((0 30))))
+               (erwm-test--send-event compositor manager
+                                      'river-window-manager-v1 'manage-start)
+               (erwm-test--wait (lambda ()
+                                  (= 2 (cl-count
+                                        (list manager
+                                              (erwm-test--opcode
+                                               'river-window-manager-v1
+                                               'manage-finish))
+                                        (erwm-test--requests compositor)
+                                        :test #'equal))))
+               (should (= 1 (length (erwm-test--request-arguments
+                                     compositor layer
+                                     'river-layer-shell-output-v1
+                                     'set-default))))
+               (let ((layer-seat (gethash seat (erwm--connection-layer-seats
+                                                connection))))
+                 (should layer-seat)
+                 (erwm-test--send-event compositor seat 'river-seat-v1
+                                        'removed)
+                 (erwm-test--send-event compositor output 'river-output-v1
+                                        'removed)
+                 (erwm-test--wait (lambda ()
+                                    (erwm-test--request-arguments
+                                     compositor layer
+                                     'river-layer-shell-output-v1
+                                     'destroy)))
+                 (should (erwm-test--request-arguments
+                          compositor layer-seat
+                          'river-layer-shell-seat-v1 'destroy)))))))
+      (set-frame-parameter (selected-frame) 'title old-title))))
+
+(ert-deftest erwm-test-float-centred-in-free-area ()
+  "A float is centred in the area panels leave, not on the whole output."
+  (let ((output (erwm--output-create :x 0 :y 0 :width 1000 :height 600
+                                     :free-area '(0 40 1000 560))))
+    (should (equal (erwm--floating-box output '(400 . 200) nil '(0 . 0))
+                   '(300 220 400 200)))))
 
 ;;; Fullscreen
 
