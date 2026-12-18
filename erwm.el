@@ -287,6 +287,8 @@ its interface: erwm keeps window data in its own tables."
         :documentation "(SEAT . EVENT) of each key and pointer binding, by id.")
   (pointer-windows (make-hash-table)
                    :documentation "Id of the window under each seat's pointer.")
+  (pointer-positions (make-hash-table)
+                     :documentation "(X . Y) of each seat's pointer.")
   (operation nil
              :documentation "(SEAT FRAME BOX STATE KIND) of a pointer drag.")
   (new-keys nil :documentation "Ids of key bindings not enabled yet.")
@@ -1452,6 +1454,7 @@ floats."
         (delq id (erwm--connection-seats connection)))
   (erwm--unbind-keys connection id)
   (remhash id (erwm--connection-pointer-windows connection))
+  (remhash id (erwm--connection-pointer-positions connection))
   (when (eq id (car (erwm--connection-operation connection)))
     (setf (erwm--connection-operation connection) nil))
   (erwm--send connection (gethash id (erwm--connection-layer-seats connection))
@@ -2435,8 +2438,8 @@ prefix argument."
 
 ;; A float moves while the user drags it with a button of
 ;; `erwm-floating-move-events', Super and the left button by default,
-;; and grows or shrinks from its bottom right corner with a button of
-;; `erwm-floating-resize-events'.  river does the dragging: erwm binds
+;; and grows or shrinks from the corner nearest to the pointer with a
+;; button of `erwm-floating-resize-events'.  river does the dragging: erwm binds
 ;; the buttons on each seat (get_pointer_binding), starts a pointer
 ;; operation on a press over a float (op_start_pointer), and changes
 ;; the float's box by the total motion river reports (op_delta) until
@@ -2465,6 +2468,8 @@ input-event-codes.h.")
                       #'erwm--on-pointer-enter)
   (erwm--add-listener connection 'river-seat-v1 'pointer-leave
                       #'erwm--on-pointer-leave)
+  (erwm--add-listener connection 'river-seat-v1 'pointer-position
+                      #'erwm--on-pointer-position)
   (erwm--add-listener connection 'river-pointer-binding-v1 'pressed
                       #'erwm--on-pointer-pressed)
   (erwm--add-listener connection 'river-seat-v1 'op-delta
@@ -2504,6 +2509,12 @@ such button" event))
   "Note on CONNECTION that SEAT's pointer is over no window."
   (remhash seat (erwm--connection-pointer-windows connection)))
 
+(defun erwm--on-pointer-position (connection seat x y)
+  "Note on CONNECTION that SEAT's pointer is at X and Y.
+river sends this in a manage sequence whenever the pointer moved
+\(pointer_position, since version 2)."
+  (puthash seat (cons x y) (erwm--connection-pointer-positions connection)))
+
 (defun erwm--window-float (window)
   "Return the floating frame of WINDOW, or nil.
 WINDOW is a frame's own river window or an app shown in a frame."
@@ -2533,15 +2544,29 @@ op_start_pointer is window management state."
                       'resize
                     'move))))))
 
-(defun erwm--dragged-box (box kind dx dy)
-  "Return BOX moved by DX and DY, or resized when KIND is resize.
-A resize moves the bottom right corner.  A size stays at least 1:
-river refuses a negative one, and 0 lets the app pick its own
-\(propose_dimensions)."
+(defun erwm--nearest-corner (box position)
+  "Return (LEFT . TOP), the corner of BOX nearest to POSITION.
+LEFT and TOP are non-nil for the left and top edges.  Without a
+POSITION it is the bottom right corner, as in rau."
   (pcase-let ((`(,x ,y ,width ,height) box))
-    (if (eq kind 'resize)
-        (list x y (max 1 (+ width dx)) (max 1 (+ height dy)))
-      (list (+ x dx) (+ y dy) width height))))
+    (if position
+        (cons (< (car position) (+ x (/ width 2)))
+              (< (cdr position) (+ y (/ height 2))))
+      (cons nil nil))))
+
+(defun erwm--dragged-box (box kind dx dy)
+  "Return BOX moved by DX and DY, or resized from a corner.
+KIND is move, or the (LEFT . TOP) corner that a resize drags; the
+opposite corner stays.  A size stays at least 1: river refuses a
+negative one, and 0 lets the app pick its own (propose_dimensions)."
+  (pcase-let ((`(,x ,y ,width ,height) box))
+    (if (eq kind 'move)
+        (list (+ x dx) (+ y dy) width height)
+      (let ((new-width (max 1 (if (car kind) (- width dx) (+ width dx))))
+            (new-height (max 1 (if (cdr kind) (- height dy) (+ height dy)))))
+        (list (if (car kind) (- (+ x width) new-width) x)
+              (if (cdr kind) (- (+ y height) new-height) y)
+              new-width new-height)))))
 
 (defun erwm--on-op-delta (connection seat dx dy)
   "Drag the float of SEAT's pointer operation on CONNECTION by DX and DY.
@@ -2563,11 +2588,19 @@ river sends motion until erwm ends the operation in a manage sequence
     (setf (nth 3 (erwm--connection-operation connection)) 'end)))
 
 (defun erwm--manage-operation (connection)
-  "Start or end the pointer operation on CONNECTION, as the pointer asked."
+  "Start or end the pointer operation on CONNECTION, as the pointer asked.
+A resize drags the corner nearest to the pointer, found here because
+the press may come before the pointer's position in the same batch of
+events."
   (pcase (erwm--connection-operation connection)
-    (`(,seat ,_ ,_ start ,_)
+    (`(,seat ,_ ,box start ,kind)
      (erwm--send connection seat 'op-start-pointer)
-     (setf (nth 3 (erwm--connection-operation connection)) 'running))
+     (setf (nth 3 (erwm--connection-operation connection)) 'running)
+     (when (eq kind 'resize)
+       (setf (nth 4 (erwm--connection-operation connection))
+             (erwm--nearest-corner
+              box (gethash seat (erwm--connection-pointer-positions
+                                 connection))))))
     (`(,seat ,_ ,_ end ,_)
      (erwm--send connection seat 'op-end)
      (setf (erwm--connection-operation connection) nil))))
@@ -2611,7 +2644,8 @@ A change takes effect at the next start of `erwm-mode'."
 
 (defcustom erwm-floating-resize-events '(s-down-mouse-3 M-s-down-mouse-1)
   "Mouse buttons that resize a floating app while held down.
-The drag moves the float's bottom right corner.  The defaults are
+The drag moves the float's corner nearest to the pointer, and the
+opposite corner stays.  The defaults are
 Super with the right button, and Super and Alt with the left button
 for a touchpad.  The events are as in `erwm-floating-move-events'.
 EXWM has the same kind of option (exwm-input-resize-event).  A change

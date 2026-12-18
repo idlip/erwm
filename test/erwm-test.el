@@ -2234,8 +2234,9 @@ nothing.  The press may land on the frame or on the app it shows."
       (kill-buffer buffer))))
 
 (ert-deftest erwm-test-resize-float ()
-  "A resize button drags the float's bottom right corner; the size never
-falls below 1, which river needs."
+  "A resize button drags the float's corner nearest to the pointer, and
+the opposite corner stays; the size never falls below 1, which river
+needs.  The pointer's position may come after the press."
   (let* ((connection (erwm--connection-create))
          (frame (selected-frame))
          (old-box (frame-parameter frame 'erwm-floating))
@@ -2250,14 +2251,38 @@ falls below 1, which river needs."
           (set-frame-parameter frame 'erwm-floating '(100 50 400 300))
           (erwm--on-pointer-enter connection 7 9)
           (erwm--on-pointer-pressed connection 51)
+          (erwm--on-pointer-position connection 7 480 330)
           (erwm--manage-operation connection)
           (erwm--on-op-delta connection 7 30 -20)
           (should (equal (frame-parameter frame 'erwm-floating)
                          '(100 50 430 280)))
           (erwm--on-op-delta connection 7 -500 -400)
           (should (equal (frame-parameter frame 'erwm-floating)
-                         '(100 50 1 1))))
+                         '(100 50 1 1)))
+          (erwm--on-op-release connection 7)
+          (erwm--manage-operation connection)
+          ;; Near the top left corner: that corner moves, the bottom
+          ;; right one stays.
+          (set-frame-parameter frame 'erwm-floating '(100 50 400 300))
+          (erwm--on-pointer-position connection 7 110 60)
+          (erwm--on-pointer-pressed connection 51)
+          (erwm--manage-operation connection)
+          (erwm--on-op-delta connection 7 30 20)
+          (should (equal (frame-parameter frame 'erwm-floating)
+                         '(130 70 370 280)))
+          (erwm--on-op-delta connection 7 500 500)
+          (should (equal (frame-parameter frame 'erwm-floating)
+                         '(499 349 1 1))))
       (set-frame-parameter frame 'erwm-floating old-box))))
+
+(ert-deftest erwm-test-nearest-corner ()
+  "The corner is the one in the pointer's quarter of the box."
+  (let ((box '(100 50 400 300)))
+    (should (equal (erwm--nearest-corner box '(110 . 60)) '(t . t)))
+    (should (equal (erwm--nearest-corner box '(490 . 60)) '(nil . t)))
+    (should (equal (erwm--nearest-corner box '(110 . 340)) '(t . nil)))
+    (should (equal (erwm--nearest-corner box '(490 . 340)) '(nil . nil)))
+    (should (equal (erwm--nearest-corner box nil) '(nil . nil)))))
 
 (ert-deftest erwm-test-removed-seat-ends-operation ()
   "A seat that goes away takes its pointer operation with it, so erwm
@@ -2265,6 +2290,7 @@ never ends an operation on a seat river has destroyed."
   (let ((connection (erwm--connection-create))
         (sent nil))
     (puthash 7 9 (erwm--connection-pointer-windows connection))
+    (puthash 7 '(1 . 2) (erwm--connection-pointer-positions connection))
     (setf (erwm--connection-operation connection)
           (list 7 (selected-frame) '(0 0 10 10) 'running 'move))
     (erwm-test--with-stub-send sent
@@ -2272,6 +2298,7 @@ never ends an operation on a seat river has destroyed."
       (erwm--manage-operation connection))
     (should-not (erwm--connection-operation connection))
     (should-not (gethash 7 (erwm--connection-pointer-windows connection)))
+    (should-not (gethash 7 (erwm--connection-pointer-positions connection)))
     (should-not (assq 'op-end (mapcar #'cdr sent)))))
 
 (ert-deftest erwm-test-move-proposes-no-size ()
@@ -2295,6 +2322,8 @@ sequence."
     (pcase-dolist (`(,interface ,event ,function)
                    '((river-seat-v1 pointer-enter erwm--on-pointer-enter)
                      (river-seat-v1 pointer-leave erwm--on-pointer-leave)
+                     (river-seat-v1 pointer-position
+                                    erwm--on-pointer-position)
                      (river-pointer-binding-v1 pressed
                                                erwm--on-pointer-pressed)
                      (river-seat-v1 op-delta erwm--on-op-delta)
