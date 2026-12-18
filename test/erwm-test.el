@@ -530,6 +530,8 @@ sends stop, then destroy."
                             (erwm--start socket))))
             (manager (erwm--connection-manager connection)))
        (should (member (list :session "WAYLAND_DISPLAY" socket) calls))
+       (should (gethash '(river-seat-v1 . op-delta)
+                        (erwm--connection-listeners connection)))
        (should (eq (erwm--object-interface connection manager)
                    'river-window-manager-v1))
        (should (eq erwm--connection connection))
@@ -2134,6 +2136,142 @@ environment again, and starts no second scope."
         (erwm--set-up-session connection)))
     (should (equal warnings '("Portals and other D-Bus services may not \
 find erwm: No session bus")))))
+
+;;; Moving floats
+
+(defmacro erwm-test--with-stub-send (sent &rest body)
+  "Run BODY with `erwm--send' pushing (ID REQUEST . ARGUMENTS) onto SENT.
+Each request answers a new id, as a request that makes an object does."
+  (declare (indent 1))
+  `(let ((next-id 100))
+     (cl-letf (((symbol-function 'erwm--send)
+                (lambda (_connection id request &rest arguments)
+                  (push (cons id (cons request arguments)) ,sent)
+                  (setq next-id (1+ next-id)))))
+       ,@body)))
+
+(ert-deftest erwm-test-river-button ()
+  "An Emacs mouse event becomes river's button code and modifier mask."
+  (should (equal (erwm--river-button 's-down-mouse-1) '(#x110 . 64)))
+  (should (equal (erwm--river-button 'M-s-down-mouse-1) '(#x110 . 72)))
+  (should (equal (erwm--river-button 's-down-mouse-2) '(#x112 . 64)))
+  (should (equal (erwm--river-button 's-down-mouse-3) '(#x111 . 64)))
+  (should-not (erwm--river-button 'H-down-mouse-1))
+  (should-not (erwm--river-button 's-down-mouse-9)))
+
+(ert-deftest erwm-test-bind-pointer ()
+  "A new seat binds each move button; one river lacks gives a warning.
+The bindings join the key table, so they are enabled as keys are."
+  (let ((connection (erwm--connection-create))
+        (erwm-floating-move-events '(M-s-down-mouse-1 H-down-mouse-1))
+        (sent nil)
+        (warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings)))
+              ((symbol-function 'erwm--bind-keys) #'ignore))
+      (erwm-test--with-stub-send sent
+        (erwm--on-seat connection nil 7)))
+    (should (member '(7 get-pointer-binding #x110 72) sent))
+    (should (equal (gethash 102 (erwm--connection-keys connection))
+                   '(7 . M-s-down-mouse-1)))
+    (should (equal (erwm--connection-new-keys connection) '(102)))
+    (should (equal warnings '("H-down-mouse-1 cannot move floats: river \
+has no such button")))))
+
+(ert-deftest erwm-test-move-float ()
+  "A pressed move button over a float drags it; over a tile it does
+nothing.  The press may land on the frame or on the app it shows."
+  (let* ((connection (erwm--connection-create))
+         (frame (selected-frame))
+         (old-box (frame-parameter frame 'erwm-floating))
+         (old-buffer (window-buffer (selected-window)))
+         (buffer (get-buffer-create "erwm-test-app"))
+         (sent nil))
+    (puthash 9 (erwm--window-create :connection connection :id 9
+                                    :frame frame)
+             (erwm--connection-windows connection))
+    (puthash 10 (erwm--window-create :connection connection :id 10
+                                     :buffer buffer)
+             (erwm--connection-windows connection))
+    (puthash 50 '(7 . s-down-mouse-1) (erwm--connection-keys connection))
+    (switch-to-buffer buffer)
+    (unwind-protect
+        (erwm-test--with-stub-send sent
+          (set-frame-parameter frame 'erwm-floating nil)
+          (erwm--on-pointer-enter connection 7 9)
+          (erwm--on-pointer-pressed connection 50)
+          (should-not (erwm--connection-operation connection))
+          (set-frame-parameter frame 'erwm-floating '(100 50 400 300))
+          (erwm--on-pointer-enter connection 7 10)
+          (erwm--on-pointer-pressed connection 50)
+          (erwm--manage-operation connection)
+          (should (equal sent '((7 op-start-pointer))))
+          ;; A second press while the drag runs changes nothing.
+          (erwm--on-pointer-pressed connection 50)
+          (should (eq (nth 3 (erwm--connection-operation connection))
+                      'running))
+          (erwm--on-op-delta connection 7 10 -5)
+          (erwm--on-op-delta connection 7 30 20)
+          (erwm--on-op-delta connection 8 1 1)
+          (should (equal (frame-parameter frame 'erwm-floating)
+                         '(130 70 400 300)))
+          (erwm--manage-operation connection)
+          (should (= (length sent) 1))
+          (erwm--on-op-release connection 7)
+          (erwm--manage-operation connection)
+          (should (equal (car sent) '(7 op-end)))
+          (should-not (erwm--connection-operation connection))
+          (erwm--on-pointer-leave connection 7)
+          (erwm--on-pointer-pressed connection 50)
+          (should-not (erwm--connection-operation connection)))
+      (set-frame-parameter frame 'erwm-floating old-box)
+      (switch-to-buffer old-buffer)
+      (kill-buffer buffer))))
+
+(ert-deftest erwm-test-removed-seat-ends-operation ()
+  "A seat that goes away takes its pointer operation with it, so erwm
+never ends an operation on a seat river has destroyed."
+  (let ((connection (erwm--connection-create))
+        (sent nil))
+    (puthash 7 9 (erwm--connection-pointer-windows connection))
+    (setf (erwm--connection-operation connection)
+          (list 7 (selected-frame) '(0 0 10 10) 'running))
+    (erwm-test--with-stub-send sent
+      (erwm--on-seat-removed connection 7)
+      (erwm--manage-operation connection))
+    (should-not (erwm--connection-operation connection))
+    (should-not (gethash 7 (erwm--connection-pointer-windows connection)))
+    (should-not (assq 'op-end (mapcar #'cdr sent)))))
+
+(ert-deftest erwm-test-move-proposes-no-size ()
+  "A move alone sends position, not size; a new size sends both."
+  (let ((window (erwm--window-create :id 9 :node 33 :box '(0 0 100 100)))
+        (sent nil))
+    (erwm-test--with-stub-send sent
+      (erwm--place-window window 10 10 100 100))
+    (should-not (assq 'propose-dimensions (mapcar #'cdr sent)))
+    (should (member '(33 set-position 10 10) sent))
+    (setq sent nil)
+    (erwm-test--with-stub-send sent
+      (erwm--place-window window 10 10 200 100))
+    (should (member '(9 propose-dimensions 200 100) sent))))
+
+(ert-deftest erwm-test-pointer-listeners ()
+  "erwm listens to the pointer events and ends operations in the manage
+sequence."
+  (let ((connection (erwm--connection-create)))
+    (erwm--add-pointer-listeners connection)
+    (pcase-dolist (`(,interface ,event ,function)
+                   '((river-seat-v1 pointer-enter erwm--on-pointer-enter)
+                     (river-seat-v1 pointer-leave erwm--on-pointer-leave)
+                     (river-pointer-binding-v1 pressed
+                                               erwm--on-pointer-pressed)
+                     (river-seat-v1 op-delta erwm--on-op-delta)
+                     (river-seat-v1 op-release erwm--on-op-release)))
+      (should (eq (gethash (cons interface event)
+                           (erwm--connection-listeners connection))
+                  function))))
+  (should (memq #'erwm--manage-operation erwm--manage-functions)))
 
 ;;; Fullscreen
 

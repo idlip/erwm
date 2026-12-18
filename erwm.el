@@ -284,7 +284,11 @@ its interface: erwm keeps window data in its own tables."
   (layer-exclusive nil
                    :documentation "Non-nil while a layer surface has the keys.")
   (keys (make-hash-table)
-        :documentation "(SEAT . EVENT) of each river_xkb_binding_v1, by id.")
+        :documentation "(SEAT . EVENT) of each key and pointer binding, by id.")
+  (pointer-windows (make-hash-table)
+                   :documentation "Id of the window under each seat's pointer.")
+  (operation nil
+             :documentation "(SEAT FRAME BOX STATE) of a pointer operation.")
   (new-keys nil :documentation "Ids of key bindings not enabled yet.")
   (keyboard-held nil
                  :documentation "Non-nil while a global key's command runs.")
@@ -682,7 +686,8 @@ return as soon as data comes: Info node `(elisp)Accepting Output'."
                                      #'erwm--manage-left-floats
                                      #'erwm--manage-focus
                                      #'erwm--manage-default-output
-                                     #'erwm--manage-keys)
+                                     #'erwm--manage-keys
+                                     #'erwm--manage-operation)
   "Functions to call with the connection in each manage sequence.
 They may change window management state and rendering state.  When
 one fails, erwm still finishes the sequence.")
@@ -707,6 +712,7 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (erwm--add-app-listeners connection)
           (erwm--add-output-listeners connection)
           (erwm--add-key-listeners connection)
+          (erwm--add-pointer-listeners connection)
           (erwm--add-layer-listeners connection)
           (erwm--add-head-listeners connection)
           (erwm--tag-frames connection (erwm--emacs-frames))
@@ -1271,12 +1277,17 @@ outside the manage sequence."
 Return non-nil when erwm sent the box, nil when it was sent before.
 propose_dimensions is window management state, set_position and show
 are rendering state, so all may go in a manage sequence
-\(river-window-management-v1.xml).  The app may take another size."
+\(river-window-management-v1.xml).  The app may take another size.
+A move alone proposes no size: the app would have to answer it, and
+river may wait up to 100 ms for that (WindowManager.zig), so a drag
+would lag."
   (let ((box (list x y width height))
+        (old (erwm--window-box window))
         (connection (erwm--window-connection window))
         (id (erwm--window-id window)))
-    (unless (equal box (erwm--window-box window))
-      (erwm--send connection id 'propose-dimensions width height)
+    (unless (equal box old)
+      (unless (equal (cddr box) (cddr old))
+        (erwm--send connection id 'propose-dimensions width height))
       (erwm--send connection (erwm--window-node-id window) 'set-position x y)
       (erwm--send connection id 'show)
       (setf (erwm--window-box window) box))))
@@ -1425,19 +1436,24 @@ delete_id (`erwm--on-delete-id')."
 (defun erwm--on-seat (connection _manager id)
   "Keep the new seat ID on CONNECTION, focus again, and bind its keys.
 erwm also asks for its layer shell object, which tells when a panel
-or launcher takes the keyboard."
+or launcher takes the keyboard, and binds the buttons that move
+floats."
   (push id (erwm--connection-seats connection))
   (setf (erwm--connection-focused connection) nil)
   (puthash id (erwm--send connection (erwm--connection-layer-shell connection)
                           'get-seat id)
            (erwm--connection-layer-seats connection))
-  (erwm--bind-keys connection id))
+  (erwm--bind-keys connection id)
+  (erwm--bind-pointer connection id))
 
 (defun erwm--on-seat-removed (connection id)
   "Forget the seat ID on CONNECTION and destroy it with its objects."
   (setf (erwm--connection-seats connection)
         (delq id (erwm--connection-seats connection)))
   (erwm--unbind-keys connection id)
+  (remhash id (erwm--connection-pointer-windows connection))
+  (when (eq id (car (erwm--connection-operation connection)))
+    (setf (erwm--connection-operation connection) nil))
   (erwm--send connection (gethash id (erwm--connection-layer-seats connection))
               'destroy)
   (remhash id (erwm--connection-layer-seats connection))
@@ -2415,6 +2431,125 @@ prefix argument."
       (erwm--send connection (erwm--connection-manager connection)
                   'manage-dirty))))
 
+;;;; Moving floats
+
+;; A float moves while the user drags it with a button of
+;; `erwm-floating-move-events', Super and the left button by default.
+;; river does the dragging: erwm binds the button on each seat
+;; (get_pointer_binding), starts a pointer operation on a press over a
+;; float (op_start_pointer), and moves the float's box by the total
+;; motion river reports (op_delta) until the button is up
+;; (river-window-management-v1.xml).  rau moves its floats the same
+;; way (rau--floating-on-move-start in rau-be.el), and EXWM's option
+;; is exwm-input-move-event.  Pointer bindings live in the key binding
+;; table, so they are enabled, turned off while locked and destroyed
+;; with their seat as keys are.  Uses: Global keys.
+
+;; Defined in the Commands section, with the user's options.
+(defvar erwm-floating-move-events)
+
+(defconst erwm--buttons '((mouse-1 . #x110) (mouse-2 . #x112)
+                          (mouse-3 . #x111))
+  "The Linux button code of each Emacs mouse button.
+This Emacs numbers left, middle and right 1, 2 and 3 (pwaylterm.c);
+the codes are BTN_LEFT, BTN_MIDDLE and BTN_RIGHT of
+input-event-codes.h.")
+
+(defun erwm--add-pointer-listeners (connection)
+  "Listen on CONNECTION to the pointer and its operations."
+  (erwm--add-listener connection 'river-seat-v1 'pointer-enter
+                      #'erwm--on-pointer-enter)
+  (erwm--add-listener connection 'river-seat-v1 'pointer-leave
+                      #'erwm--on-pointer-leave)
+  (erwm--add-listener connection 'river-pointer-binding-v1 'pressed
+                      #'erwm--on-pointer-pressed)
+  (erwm--add-listener connection 'river-seat-v1 'op-delta
+                      #'erwm--on-op-delta)
+  (erwm--add-listener connection 'river-seat-v1 'op-release
+                      #'erwm--on-op-release))
+
+(defun erwm--river-button (event)
+  "Return (BUTTON . MODIFIERS) that river matches for the mouse EVENT.
+EVENT is a symbol such as M-s-down-mouse-1.  Return nil when river
+has no such button or modifier.  `event-modifiers' comes first, as in
+`erwm--river-key': it parses EVENT, which `event-basic-type' needs."
+  (let* ((mask (erwm--modifier-mask (remq 'down (event-modifiers event))))
+         (button (alist-get (event-basic-type event) erwm--buttons)))
+    (and button mask (cons button mask))))
+
+(defun erwm--bind-pointer (connection seat)
+  "Ask river on CONNECTION to bind each move button on SEAT.
+A button that river cannot bind gives a warning."
+  (dolist (event erwm-floating-move-events)
+    (let ((button (erwm--river-button event)))
+      (if (not button)
+          (display-warning
+           'erwm (format "%s cannot move floats: river has no such button"
+                         event))
+        (let ((id (erwm--send connection seat 'get-pointer-binding
+                              (car button) (cdr button))))
+          (puthash id (cons seat event) (erwm--connection-keys connection))
+          (push id (erwm--connection-new-keys connection)))))))
+
+(defun erwm--on-pointer-enter (connection seat window)
+  "Note on CONNECTION that SEAT's pointer is over WINDOW."
+  (puthash seat window (erwm--connection-pointer-windows connection)))
+
+(defun erwm--on-pointer-leave (connection seat)
+  "Note on CONNECTION that SEAT's pointer is over no window."
+  (remhash seat (erwm--connection-pointer-windows connection)))
+
+(defun erwm--window-float (window)
+  "Return the floating frame of WINDOW, or nil.
+WINDOW is a frame's own river window or an app shown in a frame."
+  (let ((frame (or (erwm--window-frame window)
+                   (when-let* ((emacs-window (erwm--app-emacs-window window)))
+                     (window-frame emacs-window)))))
+    (and (frame-live-p frame) (frame-parameter frame 'erwm-floating)
+         frame)))
+
+(defun erwm--on-pointer-pressed (connection id)
+  "Begin to move the float under the pointer of binding ID on CONNECTION.
+A press over a tile does nothing.  The operation starts in the manage
+sequence that follows (`erwm--manage-operation'), because
+op_start_pointer is window management state."
+  (let* ((seat (car (gethash id (erwm--connection-keys connection))))
+         (window (erwm--find-window
+                  connection
+                  (gethash seat (erwm--connection-pointer-windows connection))))
+         (frame (and window (erwm--window-float window))))
+    (when (and frame (not (erwm--connection-operation connection)))
+      (setf (erwm--connection-operation connection)
+            (list seat frame (frame-parameter frame 'erwm-floating) 'start)))))
+
+(defun erwm--on-op-delta (connection seat dx dy)
+  "Move the float of SEAT's pointer operation on CONNECTION by DX and DY.
+They are the motion since the operation started, so the box moves
+from where it was then.  The manage sequence that follows places the
+frame (`erwm--place-floating-frame'), and its app follows."
+  (pcase (erwm--connection-operation connection)
+    (`(,(pred (eq seat)) ,frame (,x ,y ,width ,height) ,_)
+     (when (frame-live-p frame)
+       (set-frame-parameter frame 'erwm-floating
+                            (list (+ x dx) (+ y dy) width height))))))
+
+(defun erwm--on-op-release (connection seat)
+  "End SEAT's pointer operation on CONNECTION once its buttons are up.
+river sends motion until erwm ends the operation in a manage sequence
+\(op_end)."
+  (when (eq seat (car (erwm--connection-operation connection)))
+    (setf (nth 3 (erwm--connection-operation connection)) 'end)))
+
+(defun erwm--manage-operation (connection)
+  "Start or end the pointer operation on CONNECTION, as the pointer asked."
+  (pcase (erwm--connection-operation connection)
+    (`(,seat ,_ ,_ start)
+     (erwm--send connection seat 'op-start-pointer)
+     (setf (nth 3 (erwm--connection-operation connection)) 'running))
+    (`(,seat ,_ ,_ end)
+     (erwm--send connection seat 'op-end)
+     (setf (erwm--connection-operation connection) nil))))
+
 ;;;; Commands
 
 ;; The user starts erwm with `erwm-mode', as EWM's ewm-mode did; loading
@@ -2438,6 +2573,17 @@ and Emacs reads the rest itself.  Bind erwm's own commands in
 `erwm-mode'.  EXWM has the same option (exwm-input-prefix-keys), and
 so does reka (reka-intercept-prefixes)."
   :type '(repeat key)
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-floating-move-events '(s-down-mouse-1)
+  "Mouse buttons that move a floating app while held down.
+Each is an Emacs mouse event with its modifiers, such as
+M-s-down-mouse-1 for Alt, Super and the left button.  river takes such
+a press everywhere, so neither Emacs nor the app under the pointer
+sees it.  EXWM has the same kind of option (exwm-input-move-event).
+A change takes effect at the next start of `erwm-mode'."
+  :type '(repeat symbol)
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
 
