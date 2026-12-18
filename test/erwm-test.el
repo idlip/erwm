@@ -1351,8 +1351,26 @@ deletes the float.  Without erwm the command refuses."
             (with-current-buffer buffer
               (erwm-floating-toggle))
             (should (eq (window-buffer (selected-window)) buffer))
-            (should (equal floated (list (selected-frame))))))
+            (should (equal floated (list (selected-frame))))
+            (should (equal (buffer-local-value 'erwm--floating-size buffer)
+                           '(300 . 200)))))
       (kill-buffer buffer))))
+
+(ert-deftest erwm-test-floating-toggle-remembers-size ()
+  "A buffer floats again at the size it had as a float, not as a tile."
+  (let ((floated nil)
+        (app (generate-new-buffer "video - mpv")))
+    (with-current-buffer app
+      (setq erwm--app (erwm--window-create :box '(5 6 300 200)))
+      (setq erwm--floating-size '(640 . 480)))
+    (unwind-protect
+        (erwm-test--with-toggle floated
+          (cl-letf (((symbol-function 'replace-buffer-in-windows) #'ignore))
+            (set-window-buffer (selected-window) app)
+            (with-current-buffer app
+              (erwm-floating-toggle)))
+          (should (equal floated `((,app (erwm-size . (640 . 480)))))))
+      (kill-buffer app))))
 
 (ert-deftest erwm-test-floating-frame-above-tiles ()
   "A floating frame goes in its box on top; its app goes just above it.

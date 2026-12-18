@@ -1797,25 +1797,34 @@ rule that floats the app cannot float it again at once."
       (erwm--tile-buffer (current-buffer))
     (erwm--float-buffer (current-buffer))))
 
+(defvar-local erwm--floating-size nil
+  "The (WIDTH . HEIGHT) this buffer had when it last floated, or nil.")
+
 (defun erwm--float-buffer (buffer)
   "Take BUFFER out of its windows and show it in a floating frame.
-An app floats at the size it has now; any other buffer gets the
-default size of `erwm-display-buffer-floating'."
+It floats at the size it had when it last floated (owner's choice).
+The first time, an app floats at the size it has now, and any other
+buffer gets the default size of `erwm-display-buffer-floating'."
   (let* ((app (buffer-local-value 'erwm--app buffer))
-         (box (and app (erwm--window-box app))))
+         (box (and app (erwm--window-box app)))
+         (size (or (buffer-local-value 'erwm--floating-size buffer)
+                   (and box (cons (nth 2 box) (nth 3 box))))))
     (replace-buffer-in-windows buffer)
     (unless (erwm-display-buffer-floating
-             buffer (and box `((erwm-size . (,(nth 2 box) . ,(nth 3 box))))))
+             buffer (and size `((erwm-size . ,size))))
       (switch-to-buffer buffer)
       (user-error "erwm: No output to float on"))))
 
 (defun erwm--tile-buffer (buffer)
   "Show BUFFER in the frame under its floating frame, and delete the float.
-The float's frame is the selected one."
+The float's frame is the selected one.  BUFFER keeps the float's size
+for the next time it floats."
   (let* ((float (selected-frame))
-         (frame (or (erwm--frame-under erwm--connection
-                                       (frame-parameter float 'erwm-floating))
+         (box (frame-parameter float 'erwm-floating))
+         (frame (or (erwm--frame-under erwm--connection box)
                     (user-error "erwm: No output frame to tile on"))))
+    (with-current-buffer buffer
+      (setq erwm--floating-size (cons (nth 2 box) (nth 3 box))))
     (select-window (frame-selected-window frame))
     (switch-to-buffer buffer)
     (delete-frame float)))
