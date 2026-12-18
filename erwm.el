@@ -661,6 +661,7 @@ return as soon as data comes: Info node `(elisp)Accepting Output'."
 (defvar erwm--manage-functions (list #'erwm--manage-frames
                                      #'erwm--manage-apps
                                      #'erwm--manage-placement
+                                     #'erwm--manage-left-floats
                                      #'erwm--manage-focus
                                      #'erwm--manage-keys)
   "Functions to call with the connection in each manage sequence.
@@ -1384,6 +1385,42 @@ displays its buffer."
                    (erwm--hide-app connection window)))))
            (erwm--connection-windows connection)))
 
+(defvar-local erwm--floating-size nil
+  "The (WIDTH . HEIGHT) this buffer had when it last floated, or nil.")
+
+(defun erwm--manage-left-floats (connection)
+  "Delete each floating frame on CONNECTION whose app shows elsewhere now.
+Showing a floating app in a tiled window tiles it (owner's choice);
+the float would show only its placeholder text.  The buffer keeps the
+float's size for the next float, as with `erwm-floating-toggle'.  A
+timer deletes outside the manage sequence, as `erwm--retire-frames'
+does."
+  (maphash (lambda (_id window)
+             (let ((frame (erwm--window-frame window)))
+               (when (and frame (frame-live-p frame)
+                          (frame-parameter frame 'erwm-floating)
+                          (erwm--left-float-p frame))
+                 (erwm--retire-left-float frame))))
+           (erwm--connection-windows connection)))
+
+(defun erwm--retire-left-float (frame)
+  "Keep the size of the floating FRAME with its buffer, and delete FRAME."
+  (let ((box (frame-parameter frame 'erwm-floating)))
+    (with-current-buffer (window-buffer (frame-first-window frame))
+      (setq erwm--floating-size (cons (nth 2 box) (nth 3 box)))))
+  (run-at-time 0 nil (lambda ()
+                       (when (frame-live-p frame)
+                         (delete-frame frame)))))
+
+(defun erwm--left-float-p (frame)
+  "Return non-nil when the app of the floating FRAME shows elsewhere now.
+A floating frame has one window.  When another window shows the app's
+buffer and is selected, the app moves there (`erwm--app-emacs-window')."
+  (let* ((window (frame-first-window frame))
+         (app (buffer-local-value 'erwm--app (window-buffer window)))
+         (emacs-window (and app (erwm--app-emacs-window app))))
+    (and emacs-window (not (eq emacs-window window)))))
+
 (defun erwm--app-emacs-window (window)
   "Return the Emacs window that shows the buffer of the app WINDOW, or nil.
 `get-buffer-window' prefers the selected window."
@@ -1796,9 +1833,6 @@ rule that floats the app cannot float it again at once."
   (if (frame-parameter nil 'erwm-floating)
       (erwm--tile-buffer (current-buffer))
     (erwm--float-buffer (current-buffer))))
-
-(defvar-local erwm--floating-size nil
-  "The (WIDTH . HEIGHT) this buffer had when it last floated, or nil.")
 
 (defun erwm--float-buffer (buffer)
   "Take BUFFER out of its windows and show it in a floating frame.
