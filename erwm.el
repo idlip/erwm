@@ -1106,8 +1106,38 @@ sequence (`erwm--manage-focus').  EXWM focuses a new float too
          (new (not (erwm--window-box window))))
     (when (and box (apply #'erwm--place-window window box))
       (erwm--send connection (erwm--window-node-id window) 'place-top)
+      (erwm--set-floating-border connection window)
       (when new
         (select-window (frame-selected-window frame))))))
+
+;; Defined in the Commands section, with the user's options.
+(defvar erwm-floating-border-width)
+
+(defconst erwm--all-edges 15
+  "The edges top 1, bottom 2, left 4 and right 8 of river_window_v1.")
+
+(defun erwm--set-floating-border (connection window)
+  "Draw a border around the floating frame WINDOW on CONNECTION.
+Its width is `erwm-floating-border-width' and its colour the
+background of the face `erwm-floating-border'.  river draws a border
+outside the window's box (river_window_v1.set_borders), so the app,
+which covers the frame, leaves it visible.  A width of 0 draws none."
+  (apply #'erwm--send connection (erwm--window-id window) 'set-borders
+         erwm--all-edges erwm-floating-border-width
+         (erwm--border-color (erwm--window-frame window))))
+
+(defun erwm--border-color (frame)
+  "Return river's (RED GREEN BLUE ALPHA) for the floating border on FRAME.
+The colour is the background of `erwm-floating-border', else the
+foreground of `window-divider'.  river takes 32-bit components and
+Emacs gives 16-bit ones, so each is scaled by 65537; the alpha is
+full."
+  (let ((color (or (face-background 'erwm-floating-border frame t)
+                   (face-foreground 'window-divider frame t))))
+    (append (mapcar (lambda (value) (* value 65537))
+                    (or (color-values-from-color-spec color)
+                        (color-values color frame)))
+            (list #xffffffff))))
 
 (defun erwm--floating-box (output size position decoration)
   "Return the (X Y WIDTH HEIGHT) of a floating frame on OUTPUT.
@@ -1657,6 +1687,21 @@ and Emacs reads the rest itself.  Bind erwm's own commands in
 `erwm-mode'.  EXWM has the same option (exwm-input-prefix-keys), and
 so does reka (reka-intercept-prefixes)."
   :type '(repeat key)
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defface erwm-floating-border '((t :inherit child-frame-border))
+  "Face of the border around a floating app; only its background counts.
+It inherits `child-frame-border', so a theme that colours that border
+colours this one too.  When it has no background, erwm uses the
+foreground of `window-divider'."
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-floating-border-width 2
+  "Width of the border around a floating app, in logical pixels.
+0 draws none.  A change takes effect when a float is placed again."
+  :type 'natnum
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
 

@@ -1356,9 +1356,10 @@ deletes the float.  Without erwm the command refuses."
 
 (ert-deftest erwm-test-floating-frame-above-tiles ()
   "A floating frame goes in its box on top; its app goes just above it.
-A new floating frame takes the keyboard once.  It never shows an
-output, and erwm never retires it."
-  (let ((old-title (frame-parameter (selected-frame) 'title))
+A new floating frame takes the keyboard once and gets a border.
+It never shows an output, and erwm never retires it."
+  (let ((erwm-floating-border-width 3)
+        (old-title (frame-parameter (selected-frame) 'title))
         (old-buffer (window-buffer (selected-window)))
         (float-window (frame-selected-window (selected-frame)))
         (selected 0)
@@ -1366,6 +1367,7 @@ output, and erwm never retires it."
         (deleted nil))
     (set-frame-parameter (selected-frame) 'erwm-floating '(10 20 300 200))
     (set-frame-parameter (selected-frame) 'erwm-made t)
+    (set-face-background 'erwm-floating-border "#102030")
     (unwind-protect
         (cl-letf (((symbol-function 'make-frame)
                    (lambda (parameters) (push parameters made) nil))
@@ -1421,6 +1423,11 @@ output, and erwm never retires it."
                                  'place-above)
                                 (list (list frame-node)))))
                (should (= selected 1))
+               (should (equal (erwm-test--request-arguments
+                               compositor frame 'river-window-v1
+                               'set-borders)
+                              (list (list 15 3 (* 4112 65537) (* 8224 65537)
+                                          (* 12336 65537) #xffffffff))))
                ;; A float that moves keeps the keyboard where it is.
                (set-frame-parameter (selected-frame) 'erwm-floating
                                     '(30 40 300 200))
@@ -1437,11 +1444,23 @@ output, and erwm never retires it."
                (accept-process-output nil 0.1)
                (should-not deleted)
                (should (= selected 1))))))
+      (set-face-background 'erwm-floating-border 'unspecified)
       (set-frame-parameter (selected-frame) 'erwm-floating nil)
       (set-frame-parameter (selected-frame) 'erwm-made nil)
       (set-frame-parameter (selected-frame) 'title old-title)
       (erwm-test--kill-app-buffers)
       (set-window-buffer (selected-window) old-buffer))))
+
+(ert-deftest erwm-test-border-color-falls-back ()
+  "Without a background on its face, the border takes the divider colour."
+  (let ((old (face-foreground 'window-divider)))
+    (unwind-protect
+        (progn
+          (set-face-foreground 'window-divider "#010203")
+          (should (equal (erwm--border-color (selected-frame))
+                         (list (* #x0101 65537) (* #x0202 65537)
+                               (* #x0303 65537) #xffffffff))))
+      (set-face-foreground 'window-divider old))))
 
 (ert-deftest erwm-test-focus-follows-selected-window ()
   "Keys go to the app in the selected window, else to the frame.
