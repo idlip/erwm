@@ -3,7 +3,8 @@
 ;;; Commentary:
 
 ;; A development tool, not part of the package.  Run with: just protocols
-;; The XML files come from river v0.5.2 and Wayland f2ecaa6.
+;; The XML files come from river v0.5.2, Wayland f2ecaa6,
+;; wayland-protocols-wlr 0.3.12 and wayland-protocols 1.48.
 ;;
 ;; This is an Elisp wayland-scanner.  ewc-read in ewc.el (rau, commit
 ;; 85a78f7, URL https://github.com/thkoch2001/rau) does the same job
@@ -20,7 +21,8 @@
   "Directory that holds the protocol XML files.")
 
 (defconst erwm-generate--protocols
-  '(("wayland.xml" "wl_display" "wl_registry" "wl_callback")
+  '(("wayland.xml" "wl_display" "wl_registry" "wl_callback" "wl_seat"
+     "wl_pointer")
     ("river-window-management-v1.xml")
     ("river-xkb-bindings-v1.xml")
     ("river-layer-shell-v1.xml")
@@ -29,7 +31,8 @@
     ("river-xkb-config-v1.xml")
     ("river-virtual-keyboard-v1.xml")
     ("river-touch-gestures-v1.xml")
-    ("wlr-output-management-unstable-v1.xml"))
+    ("wlr-output-management-unstable-v1.xml")
+    ("cursor-shape-v1.xml"))
   "Each entry is (FILE INTERFACE...).  No INTERFACE means all of them.")
 
 (defun erwm-generate--symbol (name)

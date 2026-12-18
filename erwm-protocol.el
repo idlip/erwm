@@ -52,6 +52,34 @@
      []
      :events
      [(done uint)])
+    (wl-seat
+     :version 11
+     :requests
+     [(get-pointer (new-id wl-pointer))
+      (get-keyboard (new-id wl-keyboard))
+      (get-touch (new-id wl-touch))
+      (release)]
+     :events
+     [(capabilities uint)
+      (name string)])
+    (wl-pointer
+     :version 11
+     :requests
+     [(set-cursor uint object int int)
+      (release)]
+     :events
+     [(enter uint object fixed fixed)
+      (leave uint object)
+      (motion uint fixed fixed)
+      (button uint uint uint uint)
+      (axis uint uint fixed)
+      (frame)
+      (axis-source uint)
+      (axis-stop uint uint)
+      (axis-discrete uint int)
+      (axis-value120 uint int)
+      (axis-relative-direction uint uint)
+      (warp fixed fixed)])
     (river-window-manager-v1
      :version 6
      :requests
@@ -514,6 +542,21 @@
       (set-transform int)
       (set-scale fixed)
       (set-adaptive-sync uint)]
+     :events
+     [])
+    (wp-cursor-shape-manager-v1
+     :version 2
+     :requests
+     [(destroy)
+      (get-pointer (new-id wp-cursor-shape-device-v1) object)
+      (get-tablet-tool-v2 (new-id wp-cursor-shape-device-v1) object)]
+     :events
+     [])
+    (wp-cursor-shape-device-v1
+     :version 2
+     :requests
+     [(destroy)
+      (set-shape uint uint)]
      :events
      []))
   "Wayland interfaces erwm can speak, from the XML in protocol/.

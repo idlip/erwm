@@ -242,8 +242,8 @@ The opcode and the argument types come from the protocol table."
 (defun erwm-test--fake-river (&optional mode)
   "Return a RESPOND function that answers like river.
 It answers sync, offers river_window_manager_v1,
-river_xkb_bindings_v1, river_layer_shell_v1 and zwlr_output_manager_v1,
-and answers stop with finished.  MODE `unavailable' answers bind with unavailable, as river
+river_xkb_bindings_v1, river_layer_shell_v1, zwlr_output_manager_v1
+and wp_cursor_shape_manager_v1, and answers stop with finished.  MODE `unavailable' answers bind with unavailable, as river
 does when another window manager runs; MODE `no-manager' offers no
 global at all."
   (let ((objects (list (cons 1 'wl-display))))
@@ -268,7 +268,10 @@ global at all."
              (erwm-test--send-event process (car arguments) 'wl-registry
                                     'global 9 "river_layer_shell_v1" 1)
              (erwm-test--send-event process (car arguments) 'wl-registry
-                                    'global 10 "zwlr_output_manager_v1" 4)))
+                                    'global 10 "zwlr_output_manager_v1" 4)
+             (erwm-test--send-event process (car arguments) 'wl-registry
+                                    'global 11 "wp_cursor_shape_manager_v1"
+                                    2)))
           ('bind
            (push (cons (nth 3 arguments) (erwm--wire-symbol (nth 1 arguments)))
                  objects)
@@ -532,6 +535,7 @@ sends stop, then destroy."
        (should (member (list :session "WAYLAND_DISPLAY" socket) calls))
        (should (gethash '(river-seat-v1 . op-delta)
                         (erwm--connection-listeners connection)))
+       (should (erwm--connection-cursor-manager connection))
        (should (eq (erwm--object-interface connection manager)
                    'river-window-manager-v1))
        (should (eq erwm--connection connection))
@@ -547,7 +551,8 @@ sends stop, then destroy."
                           (member (list manager 1)
                                   (erwm-test--requests (funcall compositor)))))
        (should (equal (erwm-test--requests (funcall compositor))
-                      (list '(1 1) '(1 0) '(2 0) '(2 0) '(2 0) '(2 0) '(1 0)
+                      (list '(1 1) '(1 0) '(2 0) '(2 0) '(2 0) '(2 0) '(2 0)
+                            '(1 0)
                             (list manager 0) '(1 0) (list manager 1))))))))
 
 (ert-deftest erwm-test-mode-starts-and-stops ()
@@ -2199,6 +2204,7 @@ nothing.  The press may land on the frame or on the app it shows."
                                      :buffer buffer)
              (erwm--connection-windows connection))
     (puthash 50 '(7 . s-down-mouse-1) (erwm--connection-keys connection))
+    (puthash 7 77 (erwm--connection-cursors connection))
     (switch-to-buffer buffer)
     (unwind-protect
         (erwm-test--with-stub-send sent
@@ -2210,7 +2216,7 @@ nothing.  The press may land on the frame or on the app it shows."
           (erwm--on-pointer-enter connection 7 10)
           (erwm--on-pointer-pressed connection 50)
           (erwm--manage-operation connection)
-          (should (equal sent '((7 op-start-pointer))))
+          (should (equal sent '((77 set-shape 0 17) (7 op-start-pointer))))
           ;; A second press while the drag runs changes nothing.
           (erwm--on-pointer-pressed connection 50)
           (should (eq (nth 3 (erwm--connection-operation connection))
@@ -2221,10 +2227,10 @@ nothing.  The press may land on the frame or on the app it shows."
           (should (equal (frame-parameter frame 'erwm-floating)
                          '(130 70 400 300)))
           (erwm--manage-operation connection)
-          (should (= (length sent) 1))
+          (should (= (length sent) 2))
           (erwm--on-op-release connection 7)
           (erwm--manage-operation connection)
-          (should (equal (car sent) '(7 op-end)))
+          (should (equal (seq-take sent 2) '((77 set-shape 0 1) (7 op-end))))
           (should-not (erwm--connection-operation connection))
           (erwm--on-pointer-leave connection 7)
           (erwm--on-pointer-pressed connection 50)
@@ -2246,6 +2252,7 @@ needs.  The pointer's position may come after the press."
                                     :frame frame)
              (erwm--connection-windows connection))
     (puthash 51 '(7 . s-down-mouse-3) (erwm--connection-keys connection))
+    (puthash 7 77 (erwm--connection-cursors connection))
     (unwind-protect
         (erwm-test--with-stub-send sent
           (set-frame-parameter frame 'erwm-floating '(100 50 400 300))
@@ -2259,6 +2266,7 @@ needs.  The pointer's position may come after the press."
           (erwm--on-op-delta connection 7 -500 -400)
           (should (equal (frame-parameter frame 'erwm-floating)
                          '(100 50 1 1)))
+          (should (member '(77 set-shape 0 23) sent))
           (erwm--on-op-release connection 7)
           (erwm--manage-operation connection)
           ;; Near the top left corner: that corner moves, the bottom
@@ -2272,7 +2280,8 @@ needs.  The pointer's position may come after the press."
                          '(130 70 370 280)))
           (erwm--on-op-delta connection 7 500 500)
           (should (equal (frame-parameter frame 'erwm-floating)
-                         '(499 349 1 1))))
+                         '(499 349 1 1)))
+          (should (equal (car sent) '(77 set-shape 0 21))))
       (set-frame-parameter frame 'erwm-floating old-box))))
 
 (ert-deftest erwm-test-nearest-corner ()
@@ -2291,6 +2300,8 @@ never ends an operation on a seat river has destroyed."
         (sent nil))
     (puthash 7 9 (erwm--connection-pointer-windows connection))
     (puthash 7 '(1 . 2) (erwm--connection-pointer-positions connection))
+    (puthash 7 77 (erwm--connection-cursors connection))
+    (puthash 30 7 (erwm--connection-wl-seats connection))
     (setf (erwm--connection-operation connection)
           (list 7 (selected-frame) '(0 0 10 10) 'running 'move))
     (erwm-test--with-stub-send sent
@@ -2299,6 +2310,9 @@ never ends an operation on a seat river has destroyed."
     (should-not (erwm--connection-operation connection))
     (should-not (gethash 7 (erwm--connection-pointer-windows connection)))
     (should-not (gethash 7 (erwm--connection-pointer-positions connection)))
+    (should (member '(77 destroy) sent))
+    (should-not (gethash 7 (erwm--connection-cursors connection)))
+    (should-not (gethash 30 (erwm--connection-wl-seats connection)))
     (should-not (assq 'op-end (mapcar #'cdr sent)))))
 
 (ert-deftest erwm-test-move-proposes-no-size ()
@@ -2324,6 +2338,8 @@ sequence."
                      (river-seat-v1 pointer-leave erwm--on-pointer-leave)
                      (river-seat-v1 pointer-position
                                     erwm--on-pointer-position)
+                     (river-seat-v1 wl-seat erwm--on-wl-seat)
+                     (wl-seat capabilities erwm--on-seat-capabilities)
                      (river-pointer-binding-v1 pressed
                                                erwm--on-pointer-pressed)
                      (river-seat-v1 op-delta erwm--on-op-delta)
@@ -2332,6 +2348,50 @@ sequence."
                            (erwm--connection-listeners connection))
                   function))))
   (should (memq #'erwm--manage-operation erwm--manage-functions)))
+
+(ert-deftest erwm-test-cursor-device ()
+  "erwm binds a seat's wl_seat only when river offers cursor shapes, and
+makes one cursor device once the seat has a pointer."
+  (let ((connection (erwm--connection-create :registry 2))
+        (sent nil))
+    (puthash 12 '(wl-seat . 9) (erwm--connection-globals connection))
+    (erwm-test--with-stub-send sent
+      (erwm--on-wl-seat connection 7 12))
+    (should-not sent)
+    (setf (erwm--connection-cursor-manager connection) 40)
+    (erwm-test--with-stub-send sent
+      (erwm--on-wl-seat connection 7 12)
+      (erwm--on-seat-capabilities connection 101 2)
+      (should (= (length sent) 1))
+      (erwm--on-seat-capabilities connection 101 3)
+      (erwm--on-seat-capabilities connection 101 3))
+    (should (equal (reverse sent)
+                   (list (list 2 'bind 12 "wl_seat"
+                               (min 9 (plist-get (erwm--interface 'wl-seat)
+                                                 :version)))
+                         '(101 get-pointer)
+                         '(40 get-pointer 102))))
+    (should (equal (gethash 7 (erwm--connection-cursors connection)) 103))))
+
+(ert-deftest erwm-test-drag-cursor ()
+  "A move grabs; a resize shows the arrow of its corner."
+  (should (eq (erwm--drag-cursor 'move) 'grabbing))
+  (should (eq (erwm--drag-cursor '(t . t)) 'nw-resize))
+  (should (eq (erwm--drag-cursor '(nil . t)) 'ne-resize))
+  (should (eq (erwm--drag-cursor '(t . nil)) 'sw-resize))
+  (should (eq (erwm--drag-cursor '(nil . nil)) 'se-resize)))
+
+(ert-deftest erwm-test-bind-offered ()
+  "An extra global is bound when offered, and skipped otherwise."
+  (let ((connection (erwm--connection-create :registry 2))
+        (sent nil))
+    (erwm-test--with-stub-send sent
+      (should-not (erwm--bind-offered connection
+                                      'wp-cursor-shape-manager-v1))
+      (puthash 11 '(wp-cursor-shape-manager-v1 . 1)
+               (erwm--connection-globals connection))
+      (should (erwm--bind-offered connection 'wp-cursor-shape-manager-v1)))
+    (should (equal sent '((2 bind 11 "wp_cursor_shape_manager_v1" 1))))))
 
 ;;; Fullscreen
 

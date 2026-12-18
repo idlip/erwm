@@ -291,6 +291,12 @@ its interface: erwm keeps window data in its own tables."
                      :documentation "(X . Y) of each seat's pointer.")
   (operation nil
              :documentation "(SEAT FRAME BOX STATE KIND) of a pointer drag.")
+  (cursor-manager nil
+                  :documentation "Id of the wp_cursor_shape_manager_v1, or nil.")
+  (wl-seats (make-hash-table)
+            :documentation "The river seat of each wl_seat erwm bound, by id.")
+  (cursors (make-hash-table)
+           :documentation "Id of each seat's cursor shape device, by seat.")
   (new-keys nil :documentation "Ids of key bindings not enabled yet.")
   (keyboard-held nil
                  :documentation "Non-nil while a global key's command runs.")
@@ -613,16 +619,35 @@ Bind at the lower of the compositor's version and the version in
 does.  ewc.el skips a global the compositor does not offer; erwm
 fails, because the caller cannot work without it.  This is for
 globals offered once, such as river_window_manager_v1."
-  (let ((global (or (cl-loop for name being the hash-keys
-                             of (erwm--connection-globals connection)
-                             using (hash-values entry)
-                             when (eq (car entry) interface)
-                             return (cons name (cdr entry)))
-                    (error "erwm: The compositor offers no %S" interface))))
+  (erwm--bind-name connection
+                   (or (erwm--global-name connection interface)
+                       (error "erwm: The compositor offers no %S"
+                              interface))))
+
+(defun erwm--bind-offered (connection interface)
+  "Bind the global of INTERFACE on CONNECTION if offered; return its id.
+Return nil when the compositor does not offer it.  This is for an
+extra that erwm can do without, as ewc.el treats every global."
+  (when-let* ((name (erwm--global-name connection interface)))
+    (erwm--bind-name connection name)))
+
+(defun erwm--global-name (connection interface)
+  "Return the name of the global of INTERFACE on CONNECTION, or nil."
+  (cl-loop for name being the hash-keys
+           of (erwm--connection-globals connection)
+           using (hash-values entry)
+           when (eq (car entry) interface)
+           return name))
+
+(defun erwm--bind-name (connection name)
+  "Bind the global NAME on CONNECTION and return the new id.
+The version is as in `erwm--bind'.  This is for a global the
+compositor names, such as the wl_seat of a river seat."
+  (pcase-let ((`(,interface . ,version)
+               (gethash name (erwm--connection-globals connection))))
     (erwm--send connection (erwm--connection-registry connection) 'bind
-                (car global)
-                (string-replace "-" "_" (symbol-name interface))
-                (min (cdr global)
+                name (string-replace "-" "_" (symbol-name interface))
+                (min version
                      (plist-get (erwm--interface interface) :version)))))
 
 (defun erwm--sync (connection function)
@@ -726,6 +751,8 @@ roundtrip lets river's unavailable event arrive before erwm returns."
                 (erwm--bind connection 'river-layer-shell-v1))
           (setf (erwm--connection-output-manager connection)
                 (erwm--bind connection 'zwlr-output-manager-v1))
+          (setf (erwm--connection-cursor-manager connection)
+                (erwm--bind-offered connection 'wp-cursor-shape-manager-v1))
           (erwm--roundtrip connection erwm--answer-seconds)
           (setq erwm--connection connection)
           (add-hook 'window-state-change-functions #'erwm--on-window-change)
@@ -1455,6 +1482,7 @@ floats."
   (erwm--unbind-keys connection id)
   (remhash id (erwm--connection-pointer-windows connection))
   (remhash id (erwm--connection-pointer-positions connection))
+  (erwm--forget-cursor connection id)
   (when (eq id (car (erwm--connection-operation connection)))
     (setf (erwm--connection-operation connection) nil))
   (erwm--send connection (gethash id (erwm--connection-layer-seats connection))
@@ -2475,7 +2503,11 @@ input-event-codes.h.")
   (erwm--add-listener connection 'river-seat-v1 'op-delta
                       #'erwm--on-op-delta)
   (erwm--add-listener connection 'river-seat-v1 'op-release
-                      #'erwm--on-op-release))
+                      #'erwm--on-op-release)
+  (erwm--add-listener connection 'river-seat-v1 'wl-seat
+                      #'erwm--on-wl-seat)
+  (erwm--add-listener connection 'wl-seat 'capabilities
+                      #'erwm--on-seat-capabilities))
 
 (defun erwm--river-button (event)
   "Return (BUTTON . MODIFIERS) that river matches for the mouse EVENT.
@@ -2600,10 +2632,74 @@ events."
        (setf (nth 4 (erwm--connection-operation connection))
              (erwm--nearest-corner
               box (gethash seat (erwm--connection-pointer-positions
-                                 connection))))))
+                                 connection)))))
+     (erwm--set-cursor connection seat
+                       (erwm--drag-cursor
+                        (nth 4 (erwm--connection-operation connection)))))
     (`(,seat ,_ ,_ end ,_)
      (erwm--send connection seat 'op-end)
+     (erwm--set-cursor connection seat 'default)
      (setf (erwm--connection-operation connection) nil))))
+
+(defconst erwm--cursor-shapes '((default . 1) (grabbing . 17)
+                                (ne-resize . 20) (nw-resize . 21)
+                                (se-resize . 23) (sw-resize . 24))
+  "The wp_cursor_shape_device_v1 number of each cursor shape erwm uses.")
+
+(defun erwm--drag-cursor (kind)
+  "Return the cursor shape for a drag of KIND.
+KIND is move, or the (LEFT . TOP) corner a resize drags."
+  (pcase kind
+    ('move 'grabbing)
+    ('(t . t) 'nw-resize)
+    ('(nil . t) 'ne-resize)
+    ('(t . nil) 'sw-resize)
+    (_ 'se-resize)))
+
+(defun erwm--on-wl-seat (connection seat name)
+  "Bind the wl_seat global NAME of SEAT on CONNECTION, for its cursor.
+Only when river offers cursor shapes: erwm needs the wl_seat for
+nothing else."
+  (when (erwm--connection-cursor-manager connection)
+    (puthash (erwm--bind-name connection name) seat
+             (erwm--connection-wl-seats connection))))
+
+(defun erwm--on-seat-capabilities (connection wl-seat capabilities)
+  "Make a cursor shape device once WL-SEAT on CONNECTION has a pointer.
+A pointer is bit 1 of CAPABILITIES (wl_seat.capability); asking for
+one without it is a protocol error."
+  (let ((seat (gethash wl-seat (erwm--connection-wl-seats connection)))
+        (cursors (erwm--connection-cursors connection)))
+    (when (and seat (/= 0 (logand capabilities 1))
+               (not (gethash seat cursors)))
+      (puthash seat (erwm--send connection
+                                (erwm--connection-cursor-manager connection)
+                                'get-pointer
+                                (erwm--send connection wl-seat 'get-pointer))
+               cursors))))
+
+(defun erwm--set-cursor (connection seat shape)
+  "Show the cursor SHAPE on SEAT of CONNECTION while no app has the pointer.
+river shows the window manager's cursor then, as during a drag, and
+keeps the last one it set, so erwm sets default again after a drag.
+river ignores the serial the window manager sends (river_seat_v1)."
+  (when-let* ((device (gethash seat (erwm--connection-cursors connection))))
+    (erwm--send connection device 'set-shape 0
+                (alist-get shape erwm--cursor-shapes))))
+
+(defun erwm--forget-cursor (connection seat)
+  "Destroy the cursor shape device of the removed SEAT on CONNECTION.
+river answers with delete_id, as for key bindings.  The wl_seat and
+its wl_pointer stay: their global is gone, so they are inert, and
+their release needs a wl_seat version erwm does not check."
+  (when-let* ((device (gethash seat (erwm--connection-cursors connection))))
+    (erwm--send connection device 'destroy)
+    (remhash seat (erwm--connection-cursors connection)))
+  (let ((wl-seats (erwm--connection-wl-seats connection)))
+    (maphash (lambda (wl-seat river-seat)
+               (when (eq river-seat seat)
+                 (remhash wl-seat wl-seats)))
+             wl-seats)))
 
 ;;;; Commands
 
