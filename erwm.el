@@ -775,6 +775,7 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (add-hook 'post-command-hook #'erwm--release-keyboard)
           (erwm--start-clipboard connection)
           (erwm--set-up-session connection)
+          (erwm--start-file-chooser)
           connection)
       (error (erwm--disconnect connection)
              (signal (car error) (cdr error))))))
@@ -1096,6 +1097,7 @@ inside `erwm--disconnect': `delete-process' runs the sentinel at once
     (remove-hook 'window-state-change-functions #'erwm--on-window-change)
     (remove-hook 'post-command-hook #'erwm--release-keyboard)
     (erwm--stop-clipboard)
+    (erwm--stop-file-chooser)
     (setq erwm--connection nil)
     (when erwm-mode
       (erwm-mode -1)))
@@ -2603,6 +2605,174 @@ tries slurp, wmenu, wofi, rofi, bemenu, mew and fuzzel
       (completing-read "Share: " lines nil t nil nil (car lines)) 'utf-8)
      t)))
 
+;;;; File chooser
+
+;; Apps ask xdg-desktop-portal for an open or save dialog; with the
+;; files in etc/ (README, "File chooser") the portal asks erwm, which
+;; owns the D-Bus name of a FileChooser backend and answers with
+;; `read-file-name' (org.freedesktop.impl.portal.FileChooser.xml).
+;; dbus.el replies when the handler returns, so the prompt runs inside
+;; the handler (dbus-handle-event); the portal waits as long as it
+;; takes (G_MAXINT in its file-chooser.c), so every way out of the
+;; prompt must still reply.  termfilechooser plays the same part with
+;; a terminal file manager.  Uses: Session setup.
+
+;; Defined in the Commands section, with the user's options.
+(defvar erwm-file-chooser)
+
+(declare-function dbus-register-service "dbus" (bus service &rest flags))
+(declare-function dbus-unregister-service "dbus" (bus service))
+(declare-function dbus-register-method "dbus"
+                  (bus service path interface method handler
+                       &optional dont-register-service))
+(declare-function dbus-byte-array-to-string "dbus" (byte-array &optional _))
+(declare-function url-hexify-string "url-util" (string &optional allowed))
+(defvar url-path-allowed-chars)
+
+(defconst erwm--file-chooser-service "org.freedesktop.impl.portal.desktop.erwm"
+  "The D-Bus name of erwm's FileChooser backend, as in etc/erwm.portal.")
+
+(defvar erwm--file-chooser-depth nil
+  "Minibuffer depth of the file prompt that runs now, or nil.
+A Close from the portal aborts that prompt (`erwm--file-chooser-close').")
+
+(defun erwm--start-file-chooser ()
+  "Answer the portal's file dialogs, when `erwm-file-chooser' says so.
+Only in an erwm desktop (XDG_CURRENT_DESKTOP names erwm, as session
+setup makes it): elsewhere, as in a nested river, the D-Bus name would
+be taken on the other desktop's bus.  A failure warns."
+  (when (and erwm-file-chooser
+             (member "erwm" (split-string (or (getenv "XDG_CURRENT_DESKTOP")
+                                              "")
+                                          ":")))
+    (condition-case error
+        (progn
+          (require 'dbus)
+          (unless (eq (dbus-register-service
+                       :session erwm--file-chooser-service :do-not-queue)
+                      :primary-owner)
+            (signal 'dbus-error '("another program owns the name")))
+          (erwm--register-file-chooser-methods))
+      (dbus-error
+       (display-warning
+        'erwm (format "File dialogs stay with other portals: %s"
+                      (cadr error)))))))
+
+(defun erwm--register-file-chooser-methods ()
+  "Register the FileChooser methods and Request.Close on the session bus.
+Close comes on the path of each request (its handle), so it is
+registered for any path."
+  (pcase-dolist (`(,method . ,handler)
+                 '(("OpenFile" . erwm--file-chooser-open)
+                   ("SaveFile" . erwm--file-chooser-save)
+                   ("SaveFiles" . erwm--file-chooser-save-files)))
+    (dbus-register-method :session erwm--file-chooser-service
+                          "/org/freedesktop/portal/desktop"
+                          "org.freedesktop.impl.portal.FileChooser"
+                          method handler t))
+  (dbus-register-method :session erwm--file-chooser-service nil
+                        "org.freedesktop.impl.portal.Request" "Close"
+                        #'erwm--file-chooser-close t))
+
+(defun erwm--stop-file-chooser ()
+  "Give up the file chooser's D-Bus name and its methods."
+  (when (featurep 'dbus)
+    (condition-case nil
+        (dbus-unregister-service :session erwm--file-chooser-service)
+      (dbus-error nil))))
+
+(defun erwm--file-chooser-option (options key)
+  "Return the value of KEY in OPTIONS, an a{sv} as dbus.el gives it."
+  (car (cadr (assoc key options))))
+
+(defun erwm--file-chooser-path (options key)
+  "Return the file name in the ay option KEY of OPTIONS, or nil.
+The portal ends such a name with a NUL byte."
+  (when-let* ((bytes (erwm--file-chooser-option options key))
+              (name (dbus-byte-array-to-string bytes)))
+    (if (string-suffix-p "\0" name) (substring name 0 -1) name)))
+
+(defun erwm--file-chooser-prompt (title default)
+  "Return the prompt for a dialog with TITLE, else DEFAULT."
+  (if (string-empty-p title) default (concat title ": ")))
+
+(defun erwm--file-chooser-answer (read)
+  "Return the portal's (response results) for the file names READ gives.
+READ is a function that prompts and returns a list of file names.
+\\[keyboard-quit] answers 1 (cancelled), an error 2 (failed): the
+portal waits for an answer however the prompt ends.  The prompt may
+come while another minibuffer is open."
+  (condition-case nil
+      (let ((enable-recursive-minibuffers t)
+            (erwm--file-chooser-depth (1+ (minibuffer-depth))))
+        (erwm--file-chooser-success (funcall read)))
+    (quit (list :uint32 1 '(:array :signature "{sv}")))
+    (error (list :uint32 2 '(:array :signature "{sv}")))))
+
+(defun erwm--file-chooser-success (files)
+  "Return the portal's answer for the chosen FILES: their file URIs."
+  (require 'url-util)
+  (list :uint32 0
+        `(:array (:dict-entry
+                  "uris"
+                  (:variant
+                   (:array ,@(mapcar (lambda (file)
+                                       (concat "file://"
+                                               (url-hexify-string
+                                                (expand-file-name file)
+                                                url-path-allowed-chars)))
+                                     files)))))))
+
+(defun erwm--file-chooser-open (_handle _app-id _parent title options)
+  "Ask for the file or folder to open, for the portal's OpenFile.
+TITLE and OPTIONS come from the app.  One file is returned even when
+several are allowed (multiple): that is valid, and Emacs has no
+built-in prompt for several files.  Filters are hints the spec lets
+a chooser ignore."
+  (let ((folder (erwm--file-chooser-path options "current_folder")))
+    (erwm--file-chooser-answer
+     (lambda ()
+       (list (if (erwm--file-chooser-option options "directory")
+                 (read-directory-name (erwm--file-chooser-prompt
+                                       title "Open folder: ")
+                                      folder nil t)
+               (read-file-name (erwm--file-chooser-prompt title "Open: ")
+                               folder nil t)))))))
+
+(defun erwm--file-chooser-save (_handle _app-id _parent title options)
+  "Ask where to save, for the portal's SaveFile.
+TITLE and OPTIONS come from the app.  The prompt starts in the app's
+folder with its suggested name (current_name), or at the file it
+saves again (current_file)."
+  (let* ((file (erwm--file-chooser-path options "current_file"))
+         (folder (if file
+                     (file-name-directory file)
+                   (erwm--file-chooser-path options "current_folder")))
+         (name (if file
+                   (file-name-nondirectory file)
+                 (erwm--file-chooser-option options "current_name"))))
+    (erwm--file-chooser-answer
+     (lambda ()
+       (list (read-file-name (erwm--file-chooser-prompt title "Save as: ")
+                             folder nil nil name))))))
+
+(defun erwm--file-chooser-save-files (&rest _)
+  "Refuse the portal's SaveFiles (several files to one folder) for now.
+Without an answer the app would wait for ever, so it gets 2 (failed)."
+  (list :uint32 2 '(:array :signature "{sv}")))
+
+(defun erwm--file-chooser-close ()
+  "Answer the portal's Request.Close and end the file prompt that runs.
+The reply goes out first (`:ignore', an empty reply); the prompt ends
+from a timer, as a quit, so its request answers 1 (cancelled)."
+  (run-at-time 0 nil #'erwm--abort-file-prompt erwm--file-chooser-depth)
+  :ignore)
+
+(defun erwm--abort-file-prompt (depth)
+  "Abort the file prompt at minibuffer DEPTH, if it is the innermost one."
+  (when (and depth (= depth (minibuffer-depth)))
+    (abort-recursive-edit)))
+
 ;;;; Global keys
 
 ;; The keys of `erwm-mode-map' and `erwm-emacs-keys' reach Emacs even
@@ -3271,6 +3441,16 @@ session runs already, erwm leaves it alone: it belongs to another
 desktop, as when erwm runs in a nested river.  Set this to nil when
 your login sets up the session itself.  A change takes effect at the
 next start of `erwm-mode'."
+  :type 'boolean
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-file-chooser t
+  "Non-nil makes Emacs answer the open and save dialogs of apps.
+An app that asks xdg-desktop-portal for a file then gets an Emacs
+prompt (`read-file-name') instead of a GTK dialog.  It needs the two
+files in etc/ (README, \"File chooser\") and an erwm desktop.  A change
+takes effect at the next start of `erwm-mode'."
   :type 'boolean
   :group 'erwm
   :package-version '(erwm . "0.1.0"))

@@ -16,9 +16,11 @@
 ;; Tests run inside the owner's session: the clipboard helpers would
 ;; talk to its real compositor, so the sync is off for every test, and
 ;; clipboard tests stub the helpers.  The environment export would
-;; point the owner's D-Bus services at a test socket, so it is off too.
+;; point the owner's D-Bus services at a test socket, so it is off too,
+;; and so is the file chooser, which would own a name on that bus.
 (setq erwm-clipboard nil
-      erwm-session-setup nil)
+      erwm-session-setup nil
+      erwm-file-chooser nil)
 
 (defconst erwm-test--source
   (expand-file-name "../erwm.el"
@@ -531,13 +533,18 @@ sends stop, then destroy."
    (erwm-test--fake-river)
    (lambda (socket compositor)
      (let* ((calls nil)
+            (chooser nil)
             (connection (let ((erwm-session-setup t)
                               (process-environment
                                (list "XDG_CURRENT_DESKTOP=erwm")))
-                          (erwm-test--with-stub-bus calls t
-                            (erwm--start socket))))
+                          (cl-letf (((symbol-function
+                                      'erwm--start-file-chooser)
+                                     (lambda () (setq chooser t))))
+                            (erwm-test--with-stub-bus calls t
+                              (erwm--start socket)))))
             (manager (erwm--connection-manager connection)))
        (should (member (list :session "WAYLAND_DISPLAY" socket) calls))
+       (should chooser)
        (should (gethash '(river-seat-v1 . op-delta)
                         (erwm--connection-listeners connection)))
        (should (erwm--connection-cursor-manager connection))
@@ -2385,6 +2392,147 @@ chosen one, both as base64 of UTF-8; the first line is the default."
     (should (equal (decode-coding-string (base64-decode-string answer)
                                          'utf-8)
                    "Window: \"Notes\" — ü (abc12)"))))
+
+;;; File chooser
+
+(defconst erwm-test--folder-option '("current_folder" ((47 116 109 112 0)))
+  "The option current_folder \"/tmp\" as dbus.el gives it over the wire.")
+
+(defmacro erwm-test--with-stub-prompts (asked &rest body)
+  "Run BODY with the file prompts answering \"/tmp/a b/é.txt\".
+Each prompt's arguments go onto ASKED, after its name."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'read-file-name)
+              (lambda (&rest arguments)
+                (push (cons 'read-file-name arguments) ,asked)
+                "/tmp/a b/é.txt"))
+             ((symbol-function 'read-directory-name)
+              (lambda (&rest arguments)
+                (push (cons 'read-directory-name arguments) ,asked)
+                "/tmp/dir/")))
+     ,@body))
+
+(ert-deftest erwm-test-file-chooser-open ()
+  "OpenFile asks with the app's title in its folder and returns the
+file as a URI; a folder dialog asks for a directory."
+  (let ((asked nil))
+    (erwm-test--with-stub-prompts asked
+      (should (equal (erwm--file-chooser-open
+                      "/h" "app" "" "Open File"
+                      (list erwm-test--folder-option '("multiple" (t))))
+                     '(:uint32 0 (:array (:dict-entry
+                                          "uris"
+                                          (:variant
+                                           (:array
+                                            "file:///tmp/a%20b/%C3%A9.txt")))))))
+      (should (equal (car asked) '(read-file-name "Open File: " "/tmp" nil t)))
+      (erwm--file-chooser-open "/h" "app" "" "" '(("directory" (t))))
+      (should (equal (car asked)
+                     '(read-directory-name "Open folder: " nil nil t))))))
+
+(ert-deftest erwm-test-file-chooser-save ()
+  "SaveFile starts in the app's folder with its suggested name, or at
+the file it saves again."
+  (let ((asked nil))
+    (erwm-test--with-stub-prompts asked
+      (erwm--file-chooser-save "/h" "app" "" "Save"
+                               (list '("current_name" ("doc.txt"))
+                                     erwm-test--folder-option))
+      (should (equal (car asked)
+                     '(read-file-name "Save: " "/tmp" nil nil "doc.txt")))
+      (erwm--file-chooser-save
+       "/h" "app" "" ""
+       '(("current_file" ((47 116 109 112 47 120 46 111 114 103 0)))))
+      (should (equal (car asked)
+                     '(read-file-name "Save as: " "/tmp/" nil nil "x.org"))))))
+
+(ert-deftest erwm-test-file-chooser-always-answers ()
+  "C-g answers 1, an error 2 and SaveFiles 2, so the app never waits
+for ever; the prompt may open inside another minibuffer."
+  (let ((recursive nil))
+    ;; A quit that escaped would leave the app waiting; ERT does not
+    ;; count an escaping quit as a failure, so catch it here.
+    (should (equal (condition-case nil
+                       (erwm--file-chooser-answer
+                        (lambda ()
+                          (setq recursive enable-recursive-minibuffers)
+                          (signal 'quit nil)))
+                     (quit 'escaped))
+                   '(:uint32 1 (:array :signature "{sv}"))))
+    (should recursive))
+  (should (equal (erwm--file-chooser-answer (lambda () (error "Broken")))
+                 '(:uint32 2 (:array :signature "{sv}"))))
+  (should (equal (erwm--file-chooser-save-files "/h" "app" "" "" nil)
+                 '(:uint32 2 (:array :signature "{sv}")))))
+
+(ert-deftest erwm-test-file-chooser-close ()
+  "Close replies at once and aborts only the innermost file prompt."
+  (let ((timers nil)
+        (aborted 0))
+    (cl-letf (((symbol-function 'run-at-time)
+               (lambda (&rest arguments) (push arguments timers)))
+              ((symbol-function 'abort-recursive-edit)
+               (lambda () (cl-incf aborted)))
+              ((symbol-function 'minibuffer-depth) (lambda () 2)))
+      (let ((erwm--file-chooser-depth 2))
+        (should (eq (erwm--file-chooser-close) :ignore)))
+      (should (equal timers '((0 nil erwm--abort-file-prompt 2))))
+      (erwm--abort-file-prompt 2)
+      (erwm--abort-file-prompt 1)
+      (erwm--abort-file-prompt nil))
+    (should (= aborted 1))))
+
+(ert-deftest erwm-test-file-chooser-start ()
+  "erwm owns the backend's name only in an erwm desktop, with the
+option on; it registers the three methods and Close for any path; a
+name taken by another program gives a warning and no methods."
+  (let ((registered nil)
+        (owner :primary-owner)
+        (warnings nil))
+    (cl-letf (((symbol-function 'dbus-register-service)
+               (lambda (&rest _) owner))
+              ((symbol-function 'dbus-register-method)
+               (lambda (_bus _service path interface method &rest _)
+                 (push (list path interface method) registered)))
+              ((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings))))
+      (let ((erwm-file-chooser t)
+            (process-environment (list "XDG_CURRENT_DESKTOP=ewm")))
+        (erwm--start-file-chooser))
+      (let ((erwm-file-chooser nil)
+            (process-environment (list "XDG_CURRENT_DESKTOP=erwm")))
+        (erwm--start-file-chooser))
+      (should-not registered)
+      (let ((erwm-file-chooser t)
+            (process-environment
+             (list "XDG_CURRENT_DESKTOP=erwm:river:wlroots")))
+        (erwm--start-file-chooser)
+        (should (equal (reverse registered)
+                       '(("/org/freedesktop/portal/desktop"
+                          "org.freedesktop.impl.portal.FileChooser" "OpenFile")
+                         ("/org/freedesktop/portal/desktop"
+                          "org.freedesktop.impl.portal.FileChooser" "SaveFile")
+                         ("/org/freedesktop/portal/desktop"
+                          "org.freedesktop.impl.portal.FileChooser" "SaveFiles")
+                         (nil "org.freedesktop.impl.portal.Request" "Close"))))
+        (setq registered nil
+              owner :exists)
+        (erwm--start-file-chooser)
+        (should-not registered)
+        (should (equal warnings '("File dialogs stay with other portals: \
+another program owns the name")))))))
+
+(ert-deftest erwm-test-end-session-stops-file-chooser ()
+  "The file chooser gives up its name when the session ends."
+  (let* ((connection (erwm--connection-create))
+         (erwm--connection connection)
+         (stopped nil))
+    (cl-letf (((symbol-function 'erwm--stop-file-chooser)
+               (lambda () (setq stopped t)))
+              ((symbol-function 'erwm--stop-clipboard) #'ignore))
+      (erwm--end-session connection))
+    (should stopped)
+    (should-not erwm--connection)))
 
 ;;; Moving floats
 
