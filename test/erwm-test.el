@@ -2290,6 +2290,51 @@ device lacks (no current value from river) is not sent."
     (should (equal warnings '("erwm-input-config: fast is not valid for \
 :accel-profile")))))
 
+(ert-deftest erwm-test-double-bytes ()
+  "Doubles travel as river's arrays: the bytes match Python's
+struct.pack('<d', VALUE), and decoding gives the value back."
+  (pcase-dolist (`(,value ,hex)
+                 '((0.5 "000000000000e03f") (-1.0 "000000000000f0bf")
+                   (0.0 "0000000000000000") (0.6 "333333333333e33f")
+                   (-0.25 "000000000000d0bf") (1.0 "000000000000f03f")
+                   (0.1 "9a9999999999b93f") (-0.0 "0000000000000080")))
+    (let ((bytes (erwm--double-bytes value)))
+      (should (equal (mapconcat (lambda (byte) (format "%02x" byte)) bytes "")
+                     hex))
+      (should (eql (erwm--bytes-double bytes) value)))))
+
+(ert-deftest erwm-test-accel-speed ()
+  "A speed is sent as a double when it differs from the current one; a
+speed out of range warns and keeps the default."
+  (let ((connection (erwm--connection-create))
+        (sent nil)
+        (warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings))))
+      (erwm-test--with-stub-send sent
+        (let ((erwm-input-config '((mouse :accel-speed 0.6))))
+          (erwm-test--announce-input connection 20 1 "Mouse")
+          (erwm-test--announce-libinput
+           connection 40 20 (list :accel-speed-default (erwm--double-bytes 0)
+                                  :accel-speed-current (erwm--double-bytes 0))))
+        (let ((erwm-input-config '((mouse :accel-speed 0.6))))
+          (erwm-test--announce-input connection 21 1 "Mouse")
+          (erwm-test--announce-libinput
+           connection 41 21
+           (list :accel-speed-default (erwm--double-bytes 0)
+                 :accel-speed-current (erwm--double-bytes 0.6))))
+        (let ((erwm-input-config '((mouse :accel-speed 2))))
+          (erwm-test--announce-input connection 22 1 "Mouse")
+          (erwm-test--announce-libinput
+           connection 42 22
+           (list :accel-speed-default (erwm--double-bytes 0)
+                 :accel-speed-current (erwm--double-bytes 0.5))))))
+    (should (member (list 40 'set-accel-speed (erwm--double-bytes 0.6)) sent))
+    (should-not (assq 41 sent))
+    (should (member (list 42 'set-accel-speed (erwm--double-bytes 0.0)) sent))
+    (should (equal warnings '("erwm-input-config: 2 is not valid for \
+:accel-speed")))))
+
 (ert-deftest erwm-test-libinput-result ()
   "A refused setting is reported with its device; success is silent; a
 removed libinput device is destroyed and unlinked."

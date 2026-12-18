@@ -2173,11 +2173,13 @@ erwm warns about a bad value and sends DEFAULT."
                    ((none . 0) (button-areas . 1) (clickfinger . 2)))
     (:scroll-method scroll-method set-scroll-method
                     ((none . 0) (two-finger . 1) (edge . 2)
-                     (on-button-down . 4))))
+                     (on-button-down . 4)))
+    (:accel-speed accel-speed set-accel-speed speed))
   "Each libinput setting erwm sends: (PROPERTY FACT REQUEST VALUES).
 PROPERTY is its key in `erwm-input-config', FACT names its default and
 current events, REQUEST sets it, and VALUES maps each value to its
-number in river-libinput-config-v1.xml.")
+number in river-libinput-config-v1.xml, or is speed for a number from
+-1 to 1 that travels as a double (`erwm--double-bytes').")
 
 (defun erwm--add-libinput-listeners (connection)
   "Listen on CONNECTION to libinput devices and their facts."
@@ -2235,15 +2237,65 @@ number in river-libinput-config-v1.xml.")
 SETTINGS is its plist from `erwm-input-config'."
   (let ((facts (erwm--input-device-facts device)))
     (pcase-dolist (`(,property ,fact ,request ,values) erwm--libinput-settings)
-      (let ((current (plist-get facts (intern (format ":%s-current" fact))))
-            (wanted (erwm--libinput-wanted
-                     settings property values
-                     (plist-get facts (intern (format ":%s-default" fact))))))
+      (let* ((current (erwm--libinput-fact facts fact "current" values))
+             (default (erwm--libinput-fact facts fact "default" values))
+             (wanted (if (eq values 'speed)
+                         (erwm--input-number settings property
+                                             #'erwm--speed-p default)
+                       (erwm--libinput-wanted settings property values
+                                              default))))
         (when (and current wanted (/= wanted current))
           (puthash (erwm--send connection (erwm--input-device-libinput device)
-                               request wanted)
+                               request (if (eq values 'speed)
+                                           (erwm--double-bytes wanted)
+                                         wanted))
                    (cons (erwm--input-device-name device) property)
                    (erwm--connection-libinput-results connection)))))))
+
+(defun erwm--libinput-fact (facts fact kind values)
+  "Return the KIND value of FACT in FACTS, KIND being default or current.
+A speed comes as the bytes of a double (`erwm--bytes-double'); VALUES
+is speed then, as in `erwm--libinput-settings'."
+  (let ((value (plist-get facts (intern (format ":%s-%s" fact kind)))))
+    (if (and value (eq values 'speed))
+        (erwm--bytes-double value)
+      value)))
+
+(defun erwm--speed-p (value)
+  "Return non-nil when VALUE is a pointer speed, a number from -1 to 1."
+  (and (numberp value) (<= -1 value 1)))
+
+(defun erwm--double-bytes (value)
+  "Return VALUE as the 8 bytes of a little-endian IEEE-754 double.
+river-libinput-config-v1.xml sends a double as such an array, native
+endian, and erwm runs only on little-endian machines
+\(`erwm--connect').  `frexp' gives VALUE = FRACTION * 2^EXPONENT with
+FRACTION in [0.5, 1); the double keeps 2 * FRACTION - 1 in 52 bits and
+EXPONENT + 1022 in 11.  VALUE is a speed, so it is never so small that
+it needs the subnormal form."
+  (let* ((value (float value))
+         (bits (if (= value 0)
+                   0
+                 (pcase-let ((`(,fraction . ,exponent) (frexp (abs value))))
+                   (logior (ash (+ exponent 1022) 52)
+                           (- (truncate (ldexp fraction 53)) (ash 1 52))))))
+         (bits (if (< (copysign 1.0 value) 0) (logior bits (ash 1 63)) bits)))
+    (apply #'unibyte-string
+           (cl-loop for byte below 8
+                    collect (logand (ash bits (* -8 byte)) 255)))))
+
+(defun erwm--bytes-double (bytes)
+  "Return the little-endian IEEE-754 double in the 8 BYTES.
+The reverse of `erwm--double-bytes'."
+  (let* ((bits (cl-loop for byte below 8
+                        sum (ash (aref bytes byte) (* 8 byte))))
+         (exponent (logand (ash bits -52) #x7ff))
+         (mantissa (logand bits (1- (ash 1 52))))
+         (magnitude (if (= exponent 0)
+                        (ldexp (float mantissa) -1074)
+                      (ldexp (float (logior mantissa (ash 1 52)))
+                             (- exponent 1075)))))
+    (if (= 0 (logand bits (ash 1 63))) magnitude (- magnitude))))
 
 (defun erwm--libinput-wanted (settings property values default)
   "Return the number PROPERTY of SETTINGS should have, else DEFAULT.
@@ -3136,6 +3188,7 @@ keeps the device's default.  PLIST may hold:
   :natural-scroll   t to scroll the content, not the view
   :left-handed      t to swap the buttons
   :middle-emulation t to middle click with both buttons
+  :accel-speed      pointer speed from -1 (slow) to 1 (fast)
   :accel-profile    flat or adaptive
   :click-method     none, button-areas or clickfinger
   :scroll-method    none, two-finger, edge or on-button-down
@@ -3163,6 +3216,8 @@ shape (ewm-input-config)."
                         (:natural-scroll boolean)
                         (:left-handed boolean)
                         (:middle-emulation boolean)
+                        (:accel-speed (restricted-sexp
+                                       :match-alternatives (erwm--speed-p)))
                         (:accel-profile (choice (const flat)
                                                 (const adaptive)))
                         (:click-method (choice (const none)
