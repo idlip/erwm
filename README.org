@@ -35,17 +35,35 @@ erwm is not on MELPA yet. Clone the repository and add it to the load path:
 
 Loading erwm binds no keys and starts nothing.
 
+* System setup
+
+erwm itself is Emacs Lisp. The system needs:
+
+| Program                                       | Purpose                                                                           | Needed for            |
+|-----------------------------------------------+-----------------------------------------------------------------------------------+-----------------------|
+| river 0.5                                     | the compositor                                                                    | everything            |
+| xdg-desktop-portal and xdg-desktop-portal-wlr | screen sharing and screenshots                                                    | screen sharing        |
+| PipeWire                                      | the stream of a screen share                                                      | screen sharing        |
+| xdg-desktop-portal-gtk                        | other portal services: appearance settings, file chooser, opening links, printing | apps that use portals |
+| wl-clipboard-rs (or wl-clipboard)             | =wl-paste= and =wl-copy=                                                              | the clipboard sync    |
+| polkit and a polkit agent, Xwayland           | password prompts for system actions, X11 apps                                     | most desktops         |
+
+Most distributions install these with any wlroots-based desktop. erwm needs no system service of its own: =erwm-mode= sets up the session (see the section Session setup).
+
 * Starting a session
 
-river starts one program, and erwm runs inside that Emacs. Start river from a tty or a display manager:
+river starts one program, and erwm runs inside that Emacs. Without =-c=, river runs the executable file =$XDG_CONFIG_HOME/river/init= (=~/.config/river/init=). Make that file start Emacs:
 
 #+begin_src sh
-XKB_DEFAULT_LAYOUT=us XKB_DEFAULT_OPTIONS=ctrl:nocaps river -c "emacs --eval '(erwm-mode 1)'"
+#!/bin/sh
+exec emacs --eval '(erwm-mode 1)'
 #+end_src
 
-=erwm-mode= is a global minor mode. On, it connects to river and becomes its window manager; off, it stops. It turns itself off with a message when river refuses (another window manager runs) or when the connection is lost. Outside river it cannot start, so it does not belong in the plain init path. =erwm-mode-hook= runs when the mode starts and stops, a place to start background programs.
+Then =chmod +x ~/.config/river/init=, and start =river= from a tty, or choose "River" in a display manager. =river -c "emacs --eval '(erwm-mode 1)'"= does the same without the file.
 
-The XKB variables set the keyboard layout and its options; river reads them once at start (see the section Input devices).
+The keyboard layout comes from =XKB_DEFAULT_LAYOUT=, =XKB_DEFAULT_VARIANT= and =XKB_DEFAULT_OPTIONS=. river builds its keymap when it starts, before it runs the init file, so these variables must be in river's own environment: on a tty, =XKB_DEFAULT_LAYOUT=us XKB_DEFAULT_OPTIONS=ctrl:nocaps river=; with a display manager, in the login environment (for example =~/.profile=, or the system's session variables).
+
+=erwm-mode= is a global minor mode. On, it connects to river and becomes its window manager; off, it stops. It turns itself off with a message when river refuses (another window manager runs) or when the connection is lost. Outside river it cannot start, so it does not belong in the plain init path. =erwm-mode-hook= runs when the mode starts and stops, a place to start background programs.
 
 * Frames and monitors
 
@@ -215,6 +233,8 @@ chooser_cmd=emacsclient --eval "(erwm-choose-screen-share \"$(base64 -w0)\")" | 
 #+end_example
 
 The =chooser_cmd= line is the value of =erwm-screen-share-command=. The file is read only when the desktop is erwm.
+
+Some systems start xdg-desktop-portal-wlr with =--config=, and then it reads no file of its own; NixOS does this with =xdg.portal.wlr.enable=. Set the chooser there instead, for example on NixOS with =xdg.portal.wlr.settings.screencast= (=chooser_type= and =chooser_cmd= as above). That setting holds for every desktop that uses the portal.
 
 * Panels, launchers and lock screens
 
