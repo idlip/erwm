@@ -54,12 +54,12 @@ Most distributions install these with any wlroots-based desktop. erwm needs no s
 
 river starts one program, and erwm runs inside that Emacs. Without =-c=, river runs the executable file =$XDG_CONFIG_HOME/river/init= (=~/.config/river/init=). Make that file start Emacs:
 
-#+begin_src sh
+#+begin_src sh :tangle etc/river/init :mkdirp yes :tangle-mode o755
 #!/bin/sh
 exec emacs --eval '(erwm-mode 1)'
 #+end_src
 
-Then =chmod +x ~/.config/river/init=, and start =river= from a tty, or choose "River" in a display manager. =river -c "emacs --eval '(erwm-mode 1)'"= does the same without the file.
+The repository has this block as the file =etc/river/init= (=etc/= holds the files that go in =~/.config=). Copy it with =install -D etc/river/init ~/.config/river/init=, which keeps it executable. Then start =river= from a tty, or choose "River" in a display manager. =river -c "emacs --eval '(erwm-mode 1)'"= does the same without the file.
 
 The keyboard layout comes from =XKB_DEFAULT_LAYOUT=, =XKB_DEFAULT_VARIANT= and =XKB_DEFAULT_OPTIONS=. river builds its keymap when it starts, before it runs the init file, so these variables must be in river's own environment: on a tty, =XKB_DEFAULT_LAYOUT=us XKB_DEFAULT_OPTIONS=ctrl:nocaps river=; with a display manager, in the login environment (for example =~/.profile=, or the system's session variables).
 
@@ -224,13 +224,13 @@ Screen sharing goes through xdg-desktop-portal-wlr. With the desktop name above,
 Setup:
 
 1. Start the Emacs server (=server-start=).
-2. Create =~/.config/xdg-desktop-portal-wlr/erwm=:
+2. Create =~/.config/xdg-desktop-portal-wlr/erwm=. The repository has it as =etc/xdg-desktop-portal-wlr/erwm=:
 
-#+begin_example
+#+begin_src conf :tangle etc/xdg-desktop-portal-wlr/erwm :mkdirp yes
 [screencast]
 chooser_type=dmenu
 chooser_cmd=emacsclient --eval "(erwm-choose-screen-share \"$(base64 -w0)\")" | tr -d '"' | base64 -d
-#+end_example
+#+end_src
 
 The =chooser_cmd= line is the value of =erwm-screen-share-command=. The file is read only when the desktop is erwm.
 
