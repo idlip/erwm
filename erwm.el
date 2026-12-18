@@ -3196,8 +3196,10 @@ These are libinput's settings; river says which a device supports.
 The default turns on tap to click, natural scrolling and no taps
 while typing for touchpads, as GNOME does.
 To change one entry and keep the others, write for example
-  (setf (alist-get \\='keyboard erwm-input-config) \\='(:repeat-rate 50))
-A change takes effect at once.  The keyboard layout comes from
+  (setopt erwm-input-config
+          (cons \\='(keyboard :repeat-rate 50) erwm-input-config))
+A change through `setopt' or Customize takes effect at once; a plain
+`setq' only when a device appears.  The keyboard layout comes from
 XKB_DEFAULT_LAYOUT and XKB_DEFAULT_OPTIONS where river starts, because
 river takes a keymap only as a file.  EWM has an option of the same
 shape (ewm-input-config)."
