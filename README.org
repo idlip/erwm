@@ -1,0 +1,293 @@
+#+title: erwm: Emacs River Window Manager
+
+erwm is an Emacs package that makes Emacs the window manager of the [[https://isaacfreund.com/software/river/][river]] Wayland compositor. Each monitor shows one Emacs frame. Each app window is an Emacs buffer, placed with the standard Emacs window and buffer commands. river draws the screen, reads input devices and runs the Wayland protocols; erwm decides placement, focus and keys through river's window management protocol.
+
+erwm aims to be small and opinionated, and complete out of the box: every user gets the same batteries (clipboard sync, session setup, screen sharing, input and monitor defaults) with sane defaults, ready for daily use. Options change the defaults; none are needed to start.
+
+#+begin_quote
+  This package was written with the help of AI for accomplishing its purpose.
+#+end_quote
+
+* Quick try
+
+With river 0.5 installed, this opens erwm in a window inside the current Wayland desktop, with a clean Emacs (=emacs -Q=), so neither the desktop nor the Emacs configuration changes:
+
+#+begin_src sh
+git clone https://github.com/idlip/erwm && river -c "emacs -Q -L $PWD/erwm --eval \"(progn (require 'erwm) (erwm-mode 1))\"; kill \$PPID"
+#+end_src
+
+Then try =M-& foot RET= (or another terminal): the app opens as a buffer in the selected window. =C-x 2=, =C-x b= and =C-x 0= work on it as on any buffer. Inside another desktop, erwm leaves that desktop's session alone (see the section Session setup). =C-x C-c= ends the try.
+
+* Requirements
+
+- river 0.5. Tested with river 0.5.0.
+- Emacs 31 or newer, built for Wayland (Pgtk or Pwayl). Tested with Emacs 32.0.50 (pwayl build).
+- Optional: wl-clipboard-rs (or wl-clipboard) for the clipboard, xdg-desktop-portal-wlr for screen sharing.
+
+* Installation
+
+erwm is not on MELPA yet. Clone the repository and add it to the load path:
+
+#+begin_src emacs-lisp
+(add-to-list 'load-path "/path/to/erwm")
+(require 'erwm)
+#+end_src
+
+Loading erwm binds no keys and starts nothing.
+
+* Starting a session
+
+river starts one program, and erwm runs inside that Emacs. Start river from a tty or a display manager:
+
+#+begin_src sh
+XKB_DEFAULT_LAYOUT=us XKB_DEFAULT_OPTIONS=ctrl:nocaps river -c "emacs --eval '(erwm-mode 1)'"
+#+end_src
+
+=erwm-mode= is a global minor mode. On, it connects to river and becomes its window manager; off, it stops. It turns itself off with a message when river refuses (another window manager runs) or when the connection is lost. Outside river it cannot start, so it does not belong in the plain init path. =erwm-mode-hook= runs when the mode starts and stops, a place to start background programs.
+
+The XKB variables set the keyboard layout and its options; river reads them once at start (see the section Input devices).
+
+* Frames and monitors
+
+erwm shows one Emacs frame on each monitor. A new monitor gets a new frame; a removed monitor takes the frame erwm made for it, never a frame that existed before erwm started, and never the last frame. Each frame covers the monitor area that panels leave free.
+
+* App buffers
+
+Each app window is a buffer in =erwm-app-mode=, named "TITLE - APP_ID" (the title cut to 40 characters). The name follows the title.
+
+- Showing the buffer in an Emacs window shows the app over the body of that window, above its mode line, cut to the window.
+- When no window shows the buffer, the app is hidden.
+- When two windows show the buffer, the app is in the selected one; the other shows "This app is shown in another Emacs window."
+- Killing the buffer asks the app to close; the buffer goes away when the app has closed.
+
+A new app opens in the selected window (=display-buffer-same-window=), unless =display-buffer-alist= says otherwise (see the section Placing apps).
+
+* Focus
+
+The keyboard goes to the app in the selected window. When the selected window shows an Emacs buffer, the keyboard goes to the Emacs frame. While the minibuffer is active, the keyboard goes to Emacs. A click on an app selects its window. A new floating app takes the keyboard.
+
+* Keys
+
+While an app has the keyboard, river sends some keys to Emacs instead:
+
+- =erwm-emacs-keys=: Emacs keys that keep their usual meaning, default =C-x=, =C-h=, =M-x=, =M-:= and =M-&=. Only the first key of a sequence is listed; Emacs reads the rest itself.
+- =erwm-mode-map=: keys for commands, for example erwm's own:
+
+#+begin_src emacs-lisp
+(keymap-set erwm-mode-map "s-f" #'erwm-fullscreen-toggle)
+(keymap-set erwm-mode-map "S-s-SPC" #'erwm-floating-toggle)
+#+end_src
+
+After such a key, the Emacs frame keeps the keyboard until the key's command ends, so a whole key sequence (=C-x C-f=, a minibuffer prompt) reaches Emacs. Then the keyboard goes back to the app.
+
+Keys take effect at the next start of =erwm-mode=. A key river cannot send, such as a Hyper key or a mouse event, gives a warning and works only while Emacs has the keyboard. While the session is locked, these keys are off, so the lock screen gets every key.
+
+* Placing apps
+
+=display-buffer-alist= places apps like any buffer. A rule can match:
+
+- a new app: =(category . erwm-app)=
+- any app buffer: =(derived-mode . erwm-app-mode)=
+- one app, by exact app id or title: =(erwm-app-match :app-id "mpv")=, =(erwm-app-match :title "Picture-in-Picture")=
+
+=erwm-app-match= compares what the app told river, not the buffer name. =erwm-display-buffer-floating= is a =display-buffer= action that floats the buffer; its alist takes =erwm-size= (the app's =(WIDTH . HEIGHT)=) and =erwm-position= (the frame's =(X . Y)= on its monitor), in logical pixels:
+
+#+begin_src emacs-lisp
+(add-to-list 'display-buffer-alist
+             `(,(erwm-app-match :app-id "mpv")
+               (erwm-display-buffer-floating (erwm-size . (640 . 360)))))
+#+end_src
+
+* Floating apps
+
+An app with a parent window (a dialog) or a fixed size floats by default; =display-buffer-alist= rules come first. A float is a small Emacs frame holding the app's buffer:
+
+- no minibuffer, tab bar, mode line, fringes or other Emacs decoration;
+- a thin river border, face =erwm-floating-border= (it inherits =child-frame-border=, so themes color it) and width =erwm-floating-border-width= (default 2, 0 for none);
+- centered on the monitor of the selected frame, at the app's size, else half the monitor;
+- above the tiled apps.
+
+=erwm-floating-toggle= floats the selected buffer, keeping an app's size, or tiles a floating one into the selected window of the frame under it. A buffer floated again comes back at its last float size. Showing a floating app's buffer in a tiled window tiles it, and its float frame goes away.
+
+The mouse moves and resizes floats:
+
+| Action | Default                                                   | Option                      |
+|--------+-----------------------------------------------------------+-----------------------------|
+| Move   | Super + left button drag                                  | =erwm-floating-move-events=   |
+| Resize | Super + right button drag, Super + Alt + left button drag | =erwm-floating-resize-events= |
+
+A resize moves the corner nearest to the pointer; the opposite corner stays. During a drag the cursor shows a grabbing hand or the corner's resize arrow. A drag over a tiled app does nothing. river takes these buttons everywhere, so neither Emacs nor the app under the pointer sees them.
+
+* Fullscreen and zoom
+
+=erwm-fullscreen-toggle= on an app makes it fullscreen, above panels and floats. Fullscreen belongs to the buffer: switching to another buffer or tab hides the app, and showing its buffer again shows it fullscreen at once. An app's own fullscreen request (its fullscreen key) is granted the same way.
+
+On a buffer that is not an app, the same command zooms the frame: only the selected window stays, and the frame covers the monitor. Run again, it restores the frame's windows. In a zoomed frame, the command always unzooms.
+
+While a minibuffer is open in a frame, nothing in that frame is fullscreen: the app shows in its window, so the prompt is visible. After the minibuffer, fullscreen comes back. A minibuffer in a popup frame (mini-frame) leaves fullscreen as it is.
+
+* Workspaces
+
+Emacs tabs (=tab-bar-mode=) are the workspaces. Each frame has its own tabs, so each monitor has its own workspaces. Switching tabs shows and hides apps as any buffer switch does. erwm has no workspace code of its own.
+
+You may want to try other emacs packages for more capability like activities.el, bufferlo or more.
+
+* Monitor scale
+
+river starts every monitor at scale 1. erwm sets a scale when a monitor appears:
+
+- from =erwm-output-config=, keyed by connector name (="eDP-1"=) or by ="MAKE MODEL SERIAL"=, which stays the same on another port;
+- else, when =erwm-output-guess-scale= is non-nil (default), from the monitor's size and resolution: about 135 DPI under 20 inches, else 110, in steps of 0.25 (the rule of niri and GNOME).
+
+#+begin_src emacs-lisp
+(setopt erwm-output-config '(("eDP-1" :scale 1.5)))
+#+end_src
+
+=M-x erwm-output-set-scale= sets a scale while erwm runs. Set =erwm-output-guess-scale= to nil when kanshi or wlr-randr manage the monitors.
+
+* Input devices
+
+river applies no input settings of its own: devices start with libinput's defaults, and keys repeat at 40 per second after 400 ms. =erwm-input-config= sets devices from Emacs. It is an alist of =(DEVICE . PLIST)=. DEVICE is a kind (=keyboard=, =touchpad=, =mouse=, =touch=, =tablet=) or a device's exact name; a name entry wins over a kind entry. A pointer that can tap is a touchpad; every other pointer is a mouse. A trackpoint or trackball needs a name entry.
+
+| Property          | Values                                        | Devices   |
+|-------------------+-----------------------------------------------+-----------|
+| =:repeat-rate=      | keys per second, 0 for no repeat              | keyboards |
+| =:repeat-delay=     | milliseconds before a held key repeats        | keyboards |
+| =:scroll-factor=    | number, 1.0 by default                        | pointers  |
+| =:tap=              | t or nil: click by tapping                    | touchpads |
+| =:tap-button-map=   | =lrm= or =lmr=: buttons of 1, 2 and 3 finger taps | touchpads |
+| =:drag=             | t or nil: drag by tap and hold                | touchpads |
+| =:dwt=              | t or nil: ignore the touchpad while typing    | touchpads |
+| =:natural-scroll=   | t or nil: scroll the content, not the view    | pointers  |
+| =:left-handed=      | t or nil: swap the buttons                    | pointers  |
+| =:middle-emulation= | t or nil: middle click with both buttons      | pointers  |
+| =:accel-speed=      | -1 (slow) to 1 (fast)                         | pointers  |
+| =:accel-profile=    | =flat= or =adaptive=                              | pointers  |
+| =:click-method=     | =none=, =button-areas= or =clickfinger=             | touchpads |
+| =:scroll-method=    | =none=, =two-finger=, =edge= or =on-button-down=      | pointers  |
+
+The default is =((touchpad :tap t :natural-scroll t :dwt t))=. A property left out keeps the device's default, and removing one resets it. A value of the wrong kind gives a warning and is not sent. A setting a device lacks is reported in =*Messages*=.
+
+#+begin_src emacs-lisp
+(setopt erwm-input-config
+        '((touchpad :tap t :natural-scroll t :dwt nil :accel-speed 0.5)
+          (mouse :accel-profile flat :accel-speed 0.6)
+          (keyboard :repeat-delay 500 :repeat-rate 100)
+          ("TPPS/2 Elan TrackPoint" :accel-speed 0.5)))
+#+end_src
+
+A change through =setopt= or Customize applies at once; a plain =setq= applies when a device appears. A device plugged in again gets its settings again.
+
+The keyboard layout comes from =XKB_DEFAULT_LAYOUT=, =XKB_DEFAULT_VARIANT= and =XKB_DEFAULT_OPTIONS= in river's environment (see the section Starting a session), because river takes a new keymap only as a file, which Emacs cannot send.
+
+* Clipboard
+
+When =erwm-clipboard= is non-nil (default), the kill ring and the Wayland clipboard stay in sync, whatever has the keyboard:
+
+- Each text copied in an app is added to the kill ring. An entry that a password manager marks sensitive is left out. A cleared clipboard removes nothing. Text over 20 MB is skipped.
+- Each kill goes to the Wayland clipboard.
+
+The kill ring holds text only. =yank-media= takes an image from the live clipboard. erwm needs =wl-paste= and =wl-copy=; wl-clipboard-rs is best, because only it reports sensitive entries. Without them, erwm says so and runs on.
+
+* Session setup
+
+When =erwm-session-setup= is non-nil (default), =erwm-mode= sets up the desktop session at start:
+
+1. =XDG_CURRENT_DESKTOP= becomes =erwm:river:wlroots=, unless it is set.
+2. =WAYLAND_DISPLAY= and =XDG_CURRENT_DESKTOP= go to the D-Bus activation environment and to systemd's user environment, so services they start, such as portals, reach this river.
+3. With systemd, Emacs moves into a transient scope, =erwm-session-PID.scope=, bound to =graphical-session.target=. The target starts with it, and the services that wait for it start too (xdg-desktop-portal needs it). The session lasts as long as Emacs; programs started from Emacs share its scope.
+
+When =graphical-session.target= is already active, the session belongs to another desktop (for example erwm in a nested river), and erwm changes nothing. Set the option to nil when a login script does this work.
+
+* Screen sharing
+
+Screen sharing goes through xdg-desktop-portal-wlr. With the desktop name above, the portal picks it without a =portals.conf= file. erwm makes Emacs its chooser: the monitors and windows to share appear in a =completing-read=. RET shares the first one, =C-g= declines.
+
+Setup:
+
+1. Start the Emacs server (=server-start=).
+2. Create =~/.config/xdg-desktop-portal-wlr/erwm=:
+
+#+begin_example
+[screencast]
+chooser_type=dmenu
+chooser_cmd=emacsclient --eval "(erwm-choose-screen-share \"$(base64 -w0)\")" | tr -d '"' | base64 -d
+#+end_example
+
+The =chooser_cmd= line is the value of =erwm-screen-share-command=. The file is read only when the desktop is erwm.
+
+* Panels, launchers and lock screens
+
+Programs that use the layer shell protocol work. Tested: waybar, fuzzel and swaylock.
+
+- Frames and floats leave the space that panels reserve.
+- A launcher that takes the keyboard keeps it until it closes; a click on an app takes it back.
+- While the session is locked, the lock screen gets every key, including erwm's.
+
+* Title bars
+
+erwm asks each new app to draw no title bar or border of its own, so an app shows only its content. =erwm-app-decorations= non-nil lets apps decorate themselves; it applies to windows that open later. An app that can only decorate itself keeps its decorations.
+
+* Packages that work with erwm
+
+- vertico, consult, embark and marginalia: through standard completion.
+- mini-frame (GNU ELPA): a minibuffer that pops up over fullscreen apps. Set =(override-redirect . t)= in =mini-frame-show-parameters= and =mini-frame-detach-on-hide= to nil.
+
+* Options
+
+| Option                      | Default                                      | Takes effect           |
+|-----------------------------+----------------------------------------------+------------------------|
+| =erwm-emacs-keys=             | =C-x C-h M-x M-: M-&=                          | next start             |
+| =erwm-floating-move-events=   | =(s-down-mouse-1)=                             | next start             |
+| =erwm-floating-resize-events= | =(s-down-mouse-3 M-s-down-mouse-1)=            | next start             |
+| =erwm-floating-border-width=  | 2                                            | when a float is placed |
+| =erwm-output-config=          | nil                                          | when a monitor appears |
+| =erwm-output-guess-scale=     | t                                            | when a monitor appears |
+| =erwm-input-config=           | =((touchpad :tap t :natural-scroll t :dwt t))= | at once with =setopt=    |
+| =erwm-clipboard=              | t                                            | next start             |
+| =erwm-session-setup=          | t                                            | next start             |
+| =erwm-app-decorations=        | nil                                          | for new windows        |
+
+Face: =erwm-floating-border=. Keymap: =erwm-mode-map=. Hook: =erwm-mode-hook=. Constant: =erwm-screen-share-command=.
+
+* Commands
+
+| Command                | Does                                              |
+|------------------------+---------------------------------------------------|
+| =erwm-mode=              | start or stop erwm                                |
+| =erwm-floating-toggle=   | float the selected buffer, or tile a floating one |
+| =erwm-fullscreen-toggle= | fullscreen an app, or zoom the frame              |
+| =erwm-output-set-scale=  | set a monitor's scale now                         |
+
+Functions for configuration: =erwm-app-match= (a =display-buffer-alist= condition), =erwm-display-buffer-floating= (a =display-buffer= action), =erwm-choose-screen-share= (the screen sharing chooser).
+
+* Known limits (YAGNI)
+
+- Changes to =erwm-mode-map= and =erwm-emacs-keys= take effect at the next start of =erwm-mode=.
+- Keys that river sends to Emacs do not repeat while held.
+- A key with a character outside Latin-1 binds by its Unicode keysym, which some layouts (for example Cyrillic ones) do not use.
+- Transient keymaps, such as those of =repeat-mode=, do not hold the keyboard while an app has it.
+- erwm cannot set the keyboard layout; it comes from river's environment.
+- A float opens on the monitor of the selected frame, not of its parent window.
+- Emacs's own =toggle-frame-fullscreen= (F11) does nothing; use =erwm-fullscreen-toggle=.
+- If =graphical-session.target= is stopped from outside, systemd stops Emacs with it. At the end of a session, portal services may end in the failed state; they start again with the next session.
+- A nested river exposes no libinput devices, so input settings work only on a real session.
+
+* Changelog
+
+** 0.1.0
+
+- One Emacs frame per monitor, following hotplug.
+- App windows as buffers: shown over Emacs windows, hidden when no window shows them, closed by killing the buffer.
+- Focus follows the selected window; a click selects an app's window.
+- Emacs keys and =erwm-mode-map= keys reach Emacs from apps.
+- =display-buffer-alist= places apps; =erwm-app-match= names them exactly.
+- Floating apps as decoration-free frames with a border; dialogs and fixed-size apps float; =erwm-floating-toggle=; move and resize with the mouse, from the nearest corner, with drag cursors.
+- Fullscreen as buffer state, zoom for other buffers, and fullscreen that steps aside for the minibuffer.
+- Layer shell panels, launchers and lock screens; keys off while locked.
+- Monitor scale from =erwm-output-config= or a guess; =erwm-output-set-scale=.
+- Input device settings with =erwm-input-config=, with touchpad defaults.
+- Kill ring and Wayland clipboard sync.
+- Session setup for D-Bus, systemd and =graphical-session.target=.
+- Screen sharing through xdg-desktop-portal-wlr, with Emacs as the chooser.
+- Apps asked to draw no title bars (=erwm-app-decorations=).
