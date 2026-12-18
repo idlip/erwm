@@ -2241,6 +2241,44 @@ dbus-update-activation-environment --systemd does (its man page)."
                                           (concat name "=" value))
                                         variables))))))
 
+;;;; Screen sharing
+
+;; xdg-desktop-portal-wlr asks a chooser program which monitor or
+;; window to share.  With chooser_type dmenu it writes one line per
+;; choice to the program and reads the chosen line back (OUTPUT
+;; CHOOSER in xdg-desktop-portal-wlr(5); wlr_chooser in its
+;; chooser.c).  erwm's chooser is Emacs itself, reached through
+;; emacsclient, so the choice is a `completing-read' in the minibuffer.
+;; The lines travel as base64, so no title can break the shell command.
+;; Uses: Session setup.
+
+(defconst erwm-screen-share-command
+  "emacsclient --eval \"(erwm-choose-screen-share \\\"$(base64 -w0)\\\")\" \
+| tr -d '\"' | base64 -d"
+  "The chooser command that makes Emacs pick what to share.
+Give it to xdg-desktop-portal-wlr in ~/.config/xdg-desktop-portal-wlr/erwm,
+as chooser_cmd= followed by this text on one line, below the lines
+[screencast] and chooser_type=dmenu (xdg-desktop-portal-wlr(5)).  The
+Emacs server must run.  tr drops the quotes that emacsclient prints
+around the answer.  The text has no semicolon, because the parser of
+that file (inih) cuts a line there.")
+
+(defun erwm-choose-screen-share (choices)
+  "Ask which monitor or window to share, and return the answer.
+CHOICES is the base64 of the lines xdg-desktop-portal-wlr offers, and
+the answer is the base64 of the chosen line; `erwm-screen-share-command'
+sets this up.  RET with no input takes the first line, and
+\\[keyboard-quit] declines.  Without a chooser, xdg-desktop-portal-wlr
+tries slurp, wmenu, wofi, rofi, bemenu, mew and fuzzel
+\(wlr_chooser_default in its chooser.c)."
+  (let ((lines (split-string (decode-coding-string
+                              (base64-decode-string choices) 'utf-8)
+                             "\n" t)))
+    (base64-encode-string
+     (encode-coding-string
+      (completing-read "Share: " lines nil t nil nil (car lines)) 'utf-8)
+     t)))
+
 ;;;; Global keys
 
 ;; The keys of `erwm-mode-map' and `erwm-emacs-keys' reach Emacs even

@@ -2142,6 +2142,30 @@ environment again, and starts no second scope."
     (should (equal warnings '("Portals and other D-Bus services may not \
 find erwm: No session bus")))))
 
+;;; Screen sharing
+
+(ert-deftest erwm-test-choose-screen-share ()
+  "The chooser offers xdg-desktop-portal-wlr's lines and returns the
+chosen one, both as base64 of UTF-8; the first line is the default."
+  (let* ((lines "Monitor: WL-1 Wayland\nWindow: \"Notes\" — ü (abc12)\n")
+         (asked nil)
+         (answer
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (prompt collection _predicate require-match
+                                     _initial _history default)
+                       (setq asked (list prompt (copy-sequence collection)
+                                         require-match default))
+                       (cadr collection))))
+            (erwm-choose-screen-share
+             (base64-encode-string (encode-coding-string lines 'utf-8) t)))))
+    (should (equal asked '("Share: "
+                           ("Monitor: WL-1 Wayland"
+                            "Window: \"Notes\" — ü (abc12)")
+                           t "Monitor: WL-1 Wayland")))
+    (should (equal (decode-coding-string (base64-decode-string answer)
+                                         'utf-8)
+                   "Window: \"Notes\" — ü (abc12)"))))
+
 ;;; Moving floats
 
 (defmacro erwm-test--with-stub-send (sent &rest body)
