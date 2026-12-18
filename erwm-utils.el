@@ -1,0 +1,128 @@
+;;; erwm-utils.el --- Optional helpers for erwm -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Dilip | Zororg
+
+;; Author: Dilip | Zororg
+;; Assisted-by: Claude:claude-opus-5-5
+;; URL: https://github.com/idlip/erwm
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;; This file is not part of GNU Emacs.
+
+;; This program is free software: you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;;; Commentary:
+
+;; Optional, opinionated helpers for an erwm desktop.  erwm does not
+;; load this file.
+
+;;; Code:
+
+(require 'xdg)
+
+(defun erwm-utils--desktop-files ()
+  "Return every desktop file, the user's first."
+  (mapcan (lambda (directory)
+            (let ((applications (expand-file-name "applications" directory)))
+              (and (file-directory-p applications)
+                   (directory-files-recursively applications
+                                                (rx ".desktop" eos)))))
+          (cons (xdg-data-home) (xdg-data-dirs))))
+
+(defun erwm-utils--desktop-groups (file)
+  "Return the groups of desktop FILE, read as UTF-8, as (NAME . TABLE)."
+  (with-temp-buffer
+    (let ((coding-system-for-read 'utf-8))
+      (insert-file-contents file))
+    (let (groups)
+      (while (re-search-forward (rx bol (regexp xdg-desktop-group-regexp))
+                                nil t)
+        (let ((name (match-string 1)))
+          (forward-line)
+          (push (cons name (xdg-desktop-read-group)) groups)))
+      groups)))
+
+(defun erwm-utils--exec-command (exec)
+  "Return the desktop Exec value EXEC as a shell command, without field codes."
+  (string-trim (replace-regexp-in-string (rx "%" (in "fFuUdDnNickvm")) ""
+                                         (string-replace "\\\\" "\\" exec))))
+
+(defun erwm-utils--app-candidates (file actions)
+  "Return (LABEL COMMAND COMMENT) of FILE's app, with ACTIONS its actions too."
+  (let* ((groups (erwm-utils--desktop-groups file))
+         (entry (cdr (assoc "Desktop Entry" groups)))
+         (name (and entry (gethash "Name" entry)))
+         (comment (and entry (gethash "Comment" entry))))
+    (when (and name (gethash "Exec" entry)
+               (equal (gethash "Type" entry) "Application")
+               (not (member "true"
+                            (mapcar (lambda (key) (gethash key entry))
+                                    '("Hidden" "NoDisplay" "Terminal")))))
+      (cons (list name (erwm-utils--exec-command (gethash "Exec" entry))
+                  comment)
+            (and actions
+                 (erwm-utils--action-candidates groups entry name comment))))))
+
+(defun erwm-utils--action-candidates (groups entry name comment)
+  "Return action candidates of app NAME with COMMENT, from ENTRY and GROUPS."
+  (mapcan (lambda (id)
+            (let ((action (cdr (assoc (concat "Desktop Action " id) groups))))
+              (when (and action (gethash "Exec" action))
+                (list (list (format "%s: %s" name (gethash "Name" action))
+                            (erwm-utils--exec-command (gethash "Exec" action))
+                            comment)))))
+          (xdg-desktop-strings (gethash "Actions" entry ""))))
+
+(defun erwm-utils--programs ()
+  "Return (NAME COMMAND nil) for each program on PATH."
+  (let (programs)
+    (dolist (directory (parse-colon-path (getenv "PATH")))
+      (when (file-directory-p directory)
+        (dolist (file (directory-files directory t (rx bos (not (in ".")))))
+          (when (and (file-regular-p file) (file-executable-p file))
+            (let ((name (file-name-nondirectory file)))
+              (push (list name (shell-quote-argument name) nil) programs))))))
+    (nreverse programs)))
+
+(defun erwm-utils--run (command)
+  "Run the shell COMMAND from home, in its own systemd scope when possible."
+  (let ((default-directory (expand-file-name "~/")))
+    (make-process :name "erwm-utils-launch" :noquery t :connection-type 'pipe
+                  :sentinel #'ignore
+                  :command (append (and (executable-find "systemd-run")
+                                        '("systemd-run" "--user" "--scope"
+                                          "--quiet" "--slice=app.slice" "--"))
+                                   (list "sh" "-c" command)))))
+
+;;;###autoload
+(defun erwm-utils-launch (&optional all)
+  "Run a desktop app, or typed text; with prefix ALL, also actions and PATH."
+  (interactive "P")
+  (let* ((apps (mapcan (lambda (file)
+                         (with-demoted-errors "erwm-utils: %S"
+                           (erwm-utils--app-candidates file all)))
+                       (erwm-utils--desktop-files)))
+         (candidates (append apps (and all (erwm-utils--programs))))
+         (annotate (lambda (label)
+                     (when-let* ((comment (nth 2 (assoc label apps))))
+                       (concat "  " comment))))
+         (choice (completing-read
+                  "Run: " (completion-table-with-metadata
+                           candidates `((annotation-function . ,annotate))))))
+    (when (string-empty-p choice)
+      (user-error "Nothing to run"))
+    (erwm-utils--run (or (cadr (assoc choice candidates)) choice))))
+
+(provide 'erwm-utils)
+;;; erwm-utils.el ends here

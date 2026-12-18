@@ -31,7 +31,8 @@ try:
 
 # Run the ERT tests.
 test:
-    emacs --batch -Q -L . -l test/erwm-test.el -f ert-run-tests-batch-and-exit
+    emacs --batch -Q -L . -l test/erwm-test.el -l test/erwm-utils-test.el \
+        -f ert-run-tests-batch-and-exit
 
 # Rebuild erwm-protocol.el from the XML in protocol/.
 protocols:
@@ -50,8 +51,8 @@ check: && test
     diff -u erwm-protocol.el "$generated_directory/erwm-protocol.el" \
         || { echo "erwm-protocol.el is stale: run just protocols"; exit 1; }
     emacs --batch -Q -L . --eval '(setq byte-compile-error-on-warn t)' \
-        -f batch-byte-compile erwm.el erwm-protocol.el
-    for file in erwm.el erwm-protocol.el; do
+        -f batch-byte-compile erwm.el erwm-protocol.el erwm-utils.el
+    for file in erwm.el erwm-protocol.el erwm-utils.el; do
         checkdoc=$(emacs --batch -Q --eval "(checkdoc-file \"$file\")" 2>&1)
         [ -z "$checkdoc" ] || { echo "$checkdoc"; exit 1; }
     done
@@ -59,6 +60,6 @@ check: && test
         --eval "(setq package-user-dir \"$package_directory\")" \
         -l tools/lint/package-lint.el \
         --eval '(setq package-lint-main-file "erwm.el")' \
-        -f package-lint-batch-and-exit erwm.el erwm-protocol.el
+        -f package-lint-batch-and-exit erwm.el erwm-protocol.el erwm-utils.el
     emacs --batch -Q -L . -l tools/lint/xr.el -l tools/lint/relint.el \
-        -f relint-batch erwm.el erwm-protocol.el
+        -f relint-batch erwm.el erwm-protocol.el erwm-utils.el
