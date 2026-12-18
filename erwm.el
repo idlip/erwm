@@ -2100,11 +2100,9 @@ and erwm runs on without it."
   (when erwm-session-setup
     (condition-case error
         (progn
-          ;; dbus.el loads without D-Bus support too, and defines
-          ;; dbus-error then.
+          ;; Without D-Bus support, dbus.el still loads, and
+          ;; dbus-call-method signals dbus-error.
           (require 'dbus)
-          (unless (featurep 'dbusbind)
-            (signal 'dbus-error '("This Emacs has no D-Bus support")))
           (if (erwm--graphical-session-p)
               (message "erwm: Another desktop runs this session; erwm \
 leaves it alone")
