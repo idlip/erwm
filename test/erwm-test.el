@@ -1535,6 +1535,12 @@ fullscreen request.  Ending fullscreen sends size and position again."
              (cl-flet ((count (request)
                          (length (erwm-test--request-arguments
                                   compositor app 'river-window-v1 request)))
+                       (finish-count ()
+                         (cl-count (list manager (erwm-test--opcode
+                                                  'river-window-manager-v1
+                                                  'manage-finish))
+                                   (erwm-test--requests compositor)
+                                   :test #'equal))
                        (manage ()
                          (erwm-test--send-event compositor manager
                                                 'river-window-manager-v1
@@ -1570,23 +1576,18 @@ fullscreen request.  Ending fullscreen sends size and position again."
                (erwm-test--wait (lambda () (= 2 (count 'show))))
                (should (= 1 (count 'fullscreen)))
                (should (= 0 (count 'exit-fullscreen)))
-               ;; While Emacs has the keys, the app hides so Emacs shows.
+               ;; Keys alone, such as a prefix key, leave the app in view.
                (setf (erwm--connection-keyboard-held connection) t)
-               (manage)
-               (erwm-test--wait (lambda () (= 2 (count 'hide))))
-               ;; Giving the keys back asks for a manage sequence, even
-               ;; when focus stays where it is, and the app shows again.
-               (setf (erwm--connection-focused connection)
-                     (erwm--find-window connection #xff000003))
-               (let ((erwm--connection connection)
-                     (unread-command-events nil))
-                 (erwm--release-keyboard))
-               (erwm-test--wait
-                (lambda ()
-                  (member (list manager (erwm-test--opcode
-                                         'river-window-manager-v1
-                                         'manage-dirty))
-                          (erwm-test--requests compositor))))
+               (let ((finishes (finish-count)))
+                 (manage)
+                 (erwm-test--wait (lambda () (> (finish-count) finishes))))
+               (should (= 1 (count 'hide)))
+               (setf (erwm--connection-keyboard-held connection) nil)
+               ;; A minibuffer in its frame makes it step aside.
+               (cl-letf (((symbol-function 'active-minibuffer-window)
+                          (lambda () (minibuffer-window))))
+                 (manage)
+                 (erwm-test--wait (lambda () (= 2 (count 'hide)))))
                (manage)
                (erwm-test--wait (lambda () (= 3 (count 'show))))
                (should (= 1 (count 'fullscreen)))
@@ -1596,11 +1597,10 @@ fullscreen request.  Ending fullscreen sends size and position again."
                    (erwm-fullscreen-toggle)))
                (erwm-test--wait
                 (lambda ()
-                  (= 2 (cl-count (list manager (erwm-test--opcode
-                                                'river-window-manager-v1
-                                                'manage-dirty))
-                                 (erwm-test--requests compositor)
-                                 :test #'equal))))
+                  (member (list manager (erwm-test--opcode
+                                         'river-window-manager-v1
+                                         'manage-dirty))
+                          (erwm-test--requests compositor))))
                ;; Size and position go out even when the tile box
                ;; equals the output box the app had while fullscreen.
                (cl-letf (((symbol-function 'erwm--app-box)
@@ -1647,16 +1647,27 @@ An app's own requests set and clear fullscreen."
     (setf (erwm--connection-keyboard-held connection) t)
     (should (erwm--emacs-has-keyboard-p connection))))
 
-(ert-deftest erwm-test-fullscreen-hides-only-over-selected-frame ()
-  "Only a fullscreen app in the selected frame hides while Emacs has keys.
-One on another output stays, so a video there keeps playing in view."
-  (let ((connection (erwm--connection-create))
-        (window (erwm--window-create :fullscreen t)))
-    (setf (erwm--connection-keyboard-held connection) t)
-    (should (erwm--covers-emacs-p connection window (selected-window)))
-    (cl-letf (((symbol-function 'selected-frame) (lambda () 'other-frame)))
-      (should-not (erwm--covers-emacs-p connection window
-                                        (frame-first-window))))))
+(ert-deftest erwm-test-fullscreen-steps-aside-only-for-its-minibuffer ()
+  "A fullscreen app steps aside only for a minibuffer in its own frame.
+Not without a minibuffer, not for one in another frame, which keeps a
+video on another output in view, and not for one in a popup frame,
+which river draws above it."
+  (let ((window (erwm--window-create :fullscreen t))
+        (plain (erwm--window-create)))
+    (should-not (erwm--covers-emacs-p window (selected-window)))
+    (cl-letf (((symbol-function 'active-minibuffer-window)
+               (lambda () (minibuffer-window))))
+      (should (erwm--covers-emacs-p window (selected-window)))
+      (should-not (erwm--covers-emacs-p plain (selected-window)))
+      (should-not (erwm--minibuffer-covered-p 'other-frame))
+      ;; A minibuffer in a child frame counts for its parent frame.
+      (cl-letf (((symbol-function 'frame-parent) (lambda (&rest _) 'parent)))
+        (should (erwm--minibuffer-covered-p 'parent)))
+      (unwind-protect
+          (progn
+            (set-frame-parameter nil 'override-redirect t)
+            (should-not (erwm--covers-emacs-p window (selected-window))))
+        (set-frame-parameter nil 'override-redirect nil)))))
 
 (ert-deftest erwm-test-zoom-frame ()
   "On a buffer that is not an app, the command zooms the frame.

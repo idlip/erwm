@@ -1407,8 +1407,7 @@ it again needs no resize."
                                           connection
                                           (window-frame emacs-window)))))
                  (cond ((or (not frame-window)
-                            (erwm--covers-emacs-p connection window
-                                                  emacs-window))
+                            (erwm--covers-emacs-p window emacs-window))
                         (erwm--hide-app connection window))
                        ((or (erwm--window-fullscreen window)
                             (frame-parameter (window-frame emacs-window)
@@ -1424,17 +1423,28 @@ it again needs no resize."
                                                        frame-window)))))))
            (erwm--connection-windows connection)))
 
-(defun erwm--covers-emacs-p (connection window emacs-window)
-  "Return non-nil when the app WINDOW would cover Emacs that needs the keys.
-That is a fullscreen app in the selected frame while Emacs has the
-keyboard on CONNECTION, for example for a command name read in the
-minibuffer or a consult preview.
-erwm hides it then, as D6 asks, and river keeps it fullscreen, so it
-comes back with no resize."
+(defun erwm--covers-emacs-p (window emacs-window)
+  "Return non-nil when the app WINDOW would cover a minibuffer in use.
+That is a fullscreen app, shown in EMACS-WINDOW, whose frame shows
+the active minibuffer (`erwm--minibuffer-covered-p').  erwm hides it
+then, as D6 asks; river keeps it fullscreen, so it comes back with no
+resize.  Keys alone, such as a prefix key, leave it in view (owner's
+choice)."
   (and (or (erwm--window-fullscreen window)
            (frame-parameter (window-frame emacs-window) 'erwm-zoom))
-       (eq (window-frame emacs-window) (selected-frame))
-       (erwm--emacs-has-keyboard-p connection)))
+       (erwm--minibuffer-covered-p (window-frame emacs-window))))
+
+(defun erwm--minibuffer-covered-p (frame)
+  "Return non-nil when the active minibuffer shows in FRAME or its child.
+A child frame made with override-redirect is a popup in this Emacs
+\(pwayl_make_surface in pwaylfns.c), and river draws popups above
+fullscreen windows (the popups layer in river/Scene.zig), so a
+minibuffer there, as mini-frame can make, does not count."
+  (let* ((window (active-minibuffer-window))
+         (minibuffer-frame (and window (window-frame window))))
+    (and minibuffer-frame
+         (not (frame-parameter minibuffer-frame 'override-redirect))
+         (eq (or (frame-parent minibuffer-frame) minibuffer-frame) frame))))
 
 (defun erwm--show-fullscreen (connection window output)
   "Show WINDOW on CONNECTION fullscreen on OUTPUT.
@@ -1787,21 +1797,10 @@ prefix argument."
               ((not (or unread-command-events prefix-arg
                         (> (recursion-depth) 0)))))
     (setf (erwm--connection-keyboard-held connection) nil)
-    (unless (and (eq (erwm--focus-target connection)
-                     (erwm--connection-focused connection))
-                 (not (erwm--fullscreen-hidden-p connection)))
+    (unless (eq (erwm--focus-target connection)
+                (erwm--connection-focused connection))
       (erwm--send connection (erwm--connection-manager connection)
                   'manage-dirty))))
-
-(defun erwm--fullscreen-hidden-p (connection)
-  "Return non-nil when a fullscreen app on CONNECTION waits to show again.
-erwm hides such an app while Emacs has the keyboard
-\(`erwm--manage-placement'), so the next manage sequence must show it."
-  (cl-loop for window being the hash-values
-           of (erwm--connection-windows connection)
-           thereis (and (erwm--window-fullscreen-output window)
-                        (not (erwm--window-box window))
-                        (erwm--app-emacs-window window))))
 
 ;;;; Commands
 
