@@ -34,7 +34,7 @@ test:
     emacs --batch -Q -L . -l test/erwm-test.el -l test/erwm-utils-test.el \
         -f ert-run-tests-batch-and-exit
 
-# Write the config blocks of README.org to etc/.
+# Write the config blocks of README.org to etc/ and share/.
 tangle:
     emacs --batch -Q -l ob-tangle --eval '(org-babel-tangle-file "README.org")'
 
@@ -56,8 +56,8 @@ check: && test
         || { echo "erwm-protocol.el is stale: run just protocols"; exit 1; }
     cp README.org "$generated_directory/"
     emacs --batch -Q -l ob-tangle --eval "(org-babel-tangle-file \"$generated_directory/README.org\")"
-    diff -ru etc "$generated_directory/etc" \
-        || { echo "etc/ is stale: run just tangle"; exit 1; }
+    for directory in etc share; do diff -ru "$directory" "$generated_directory/$directory" \
+        || { echo "$directory/ is stale: run just tangle"; exit 1; }; done
     emacs --batch -Q -L . --eval '(setq byte-compile-error-on-warn t)' \
         -f batch-byte-compile erwm.el erwm-protocol.el erwm-utils.el
     for file in erwm.el erwm-protocol.el erwm-utils.el; do

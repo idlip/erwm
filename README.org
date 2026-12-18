@@ -219,7 +219,7 @@ When =graphical-session.target= is already active, the session belongs to anothe
 
 * Screen sharing
 
-Screen sharing goes through xdg-desktop-portal-wlr. With the desktop name above, the portal picks it without a =portals.conf= file. erwm makes Emacs its chooser: the monitors and windows to share appear in a =completing-read=. RET shares the first one, =C-g= declines.
+Screen sharing goes through xdg-desktop-portal-wlr. With the desktop name above, the portal picks it even without a =portals.conf= file, through a fallback that the portal marks as deprecated; =erwm-portals.conf= (see the section File chooser) names it outright. erwm makes Emacs its chooser: the monitors and windows to share appear in a =completing-read=. RET shares the first one, =C-g= declines.
 
 Setup:
 
@@ -235,6 +235,32 @@ chooser_cmd=emacsclient --eval "(erwm-choose-screen-share \"$(base64 -w0)\")" | 
 The =chooser_cmd= line is the value of =erwm-screen-share-command=. The file is read only when the desktop is erwm.
 
 Some systems start xdg-desktop-portal-wlr with =--config=, and then it reads no file of its own; NixOS does this with =xdg.portal.wlr.enable=. Set the chooser there instead, for example on NixOS with =xdg.portal.wlr.settings.screencast= (=chooser_type= and =chooser_cmd= as above). That setting holds for every desktop that uses the portal.
+
+* File chooser
+
+When =erwm-file-chooser= is non-nil (default), Emacs answers the open and save dialogs of apps that use xdg-desktop-portal: =read-file-name= instead of a GTK dialog, =read-directory-name= for a folder. RET picks, =C-g= cancels. A save dialog starts in the app's folder with its suggested name. An app that allows several files gets one; a request to save several files at once is refused for now. File type filters are not applied.
+
+erwm answers only in an erwm desktop (=XDG_CURRENT_DESKTOP= names erwm), never inside another desktop. The portal needs two files, then one restart (=systemctl --user restart xdg-desktop-portal=):
+
+1. =~/.local/share/xdg-desktop-portal/portals/erwm.portal=, which names erwm's backend. The repository has it as =share/xdg-desktop-portal/portals/erwm.portal= (=share/= holds the files that go in =~/.local/share=):
+
+#+begin_src conf :tangle share/xdg-desktop-portal/portals/erwm.portal :mkdirp yes
+[portal]
+DBusName=org.freedesktop.impl.portal.desktop.erwm
+Interfaces=org.freedesktop.impl.portal.FileChooser;
+#+end_src
+
+2. =~/.config/xdg-desktop-portal/erwm-portals.conf=, which picks the backends of the erwm desktop: erwm for files, wlr for screen sharing and screenshots, gtk for the rest. The repository has it as =etc/xdg-desktop-portal/erwm-portals.conf=:
+
+#+begin_src conf :tangle etc/xdg-desktop-portal/erwm-portals.conf :mkdirp yes
+[preferred]
+default=gtk
+org.freedesktop.impl.portal.FileChooser=erwm
+org.freedesktop.impl.portal.ScreenCast=wlr
+org.freedesktop.impl.portal.Screenshot=wlr
+#+end_src
+
+These files act only in the erwm desktop. There, while =erwm-mode= is off, file dialogs fail rather than fall back to GTK. On NixOS, the same user files work; the system way is a package with =share/xdg-desktop-portal/portals/erwm.portal= in =xdg.portal.extraPortals= and the lines above in =xdg.portal.config.erwm=.
 
 * Panels, launchers and lock screens
 
@@ -282,6 +308,7 @@ erwm learned from other projects, and credits them in its docstrings: [[https://
 | =erwm-input-config=           | =((touchpad :tap t :natural-scroll t :dwt t))= | at once with =setopt=    |
 | =erwm-clipboard=              | t                                            | next start             |
 | =erwm-session-setup=          | t                                            | next start             |
+| =erwm-file-chooser=           | t                                            | next start             |
 | =erwm-app-decorations=        | nil                                          | for new windows        |
 
 Face: =erwm-floating-border=. Keymap: =erwm-mode-map=. Hook: =erwm-mode-hook=. Constant: =erwm-screen-share-command=.
@@ -326,4 +353,5 @@ Functions for configuration: =erwm-app-match= (a =display-buffer-alist= conditio
 - Kill ring and Wayland clipboard sync.
 - Session setup for D-Bus, systemd and =graphical-session.target=.
 - Screen sharing through xdg-desktop-portal-wlr, with Emacs as the chooser.
+- Emacs as the file chooser of the portal (=erwm-file-chooser=).
 - Apps asked to draw no title bars (=erwm-app-decorations=).
