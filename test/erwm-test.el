@@ -2514,7 +2514,12 @@ name taken by another program gives a warning and no methods."
                           "org.freedesktop.impl.portal.FileChooser" "SaveFile")
                          ("/org/freedesktop/portal/desktop"
                           "org.freedesktop.impl.portal.FileChooser" "SaveFiles")
+                         ("/org/freedesktop/portal/desktop"
+                          "org.freedesktop.DBus.Properties" "GetAll")
                          (nil "org.freedesktop.impl.portal.Request" "Close"))))
+        (should (equal (erwm--file-chooser-properties
+                        "org.freedesktop.impl.portal.FileChooser")
+                       '((:array :signature "{sv}"))))
         (setq registered nil
               owner :exists)
         (erwm--start-file-chooser)

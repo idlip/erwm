@@ -2661,15 +2661,22 @@ be taken on the other desktop's bus.  A failure warns."
 (defun erwm--register-file-chooser-methods ()
   "Register the FileChooser methods and Request.Close on the session bus.
 Close comes on the path of each request (its handle), so it is
-registered for any path."
-  (pcase-dolist (`(,method . ,handler)
-                 '(("OpenFile" . erwm--file-chooser-open)
-                   ("SaveFile" . erwm--file-chooser-save)
-                   ("SaveFiles" . erwm--file-chooser-save-files)))
+registered for any path.  The portal loads the backend's properties
+when it starts (G_DBUS_PROXY_FLAGS_NONE in its file-chooser.c), and
+Emacs answers no call it has no handler for, so without GetAll the
+portal would wait up to 25 s before its first dialog."
+  (pcase-dolist (`(,interface ,method . ,handler)
+                 '(("org.freedesktop.impl.portal.FileChooser" "OpenFile"
+                    . erwm--file-chooser-open)
+                   ("org.freedesktop.impl.portal.FileChooser" "SaveFile"
+                    . erwm--file-chooser-save)
+                   ("org.freedesktop.impl.portal.FileChooser" "SaveFiles"
+                    . erwm--file-chooser-save-files)
+                   ("org.freedesktop.DBus.Properties" "GetAll"
+                    . erwm--file-chooser-properties)))
     (dbus-register-method :session erwm--file-chooser-service
                           "/org/freedesktop/portal/desktop"
-                          "org.freedesktop.impl.portal.FileChooser"
-                          method handler t))
+                          interface method handler t))
   (dbus-register-method :session erwm--file-chooser-service nil
                         "org.freedesktop.impl.portal.Request" "Close"
                         #'erwm--file-chooser-close t))
@@ -2755,6 +2762,12 @@ saves again (current_file)."
      (lambda ()
        (list (read-file-name (erwm--file-chooser-prompt title "Save as: ")
                              folder nil nil name))))))
+
+(defun erwm--file-chooser-properties (_interface)
+  "Answer Properties.GetAll: the backend interface has no properties.
+dbus.el takes a list as the reply's arguments, so the one empty a{sv}
+goes inside a list."
+  '((:array :signature "{sv}")))
 
 (defun erwm--file-chooser-save-files (&rest _)
   "Refuse the portal's SaveFiles (several files to one folder) for now.
