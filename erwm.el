@@ -251,6 +251,7 @@ WL_SERVER_ID_START in libwayland is the next id.")
 It plays the part of ewc-client in ewc.el, but an object is only
 its interface: erwm keeps window data in its own tables."
   (process nil :documentation "The network process of the socket.")
+  (display nil :documentation "The WAYLAND_DISPLAY name or socket file.")
   (objects (make-hash-table) :documentation "Interface of each object id.")
   (next-id 2 :documentation "Next client id never used so far.")
   (free-ids nil :documentation "Client ids the server has released.")
@@ -552,7 +553,7 @@ the registry at once, as ewc-start in ewc.el does."
     (error "erwm: Only little-endian hosts are supported"))
   (let* ((display (or display (getenv "WAYLAND_DISPLAY")
                       (error "erwm: WAYLAND_DISPLAY is not set")))
-         (connection (erwm--connection-create)))
+         (connection (erwm--connection-create :display display)))
     (setf (erwm--connection-process connection)
           (make-network-process :name "erwm" :family 'local
                                 :service (erwm--socket-file display)
@@ -721,6 +722,7 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (setq erwm--connection connection)
           (add-hook 'window-state-change-functions #'erwm--on-window-change)
           (add-hook 'post-command-hook #'erwm--release-keyboard)
+          (erwm--start-clipboard connection)
           connection)
       (error (erwm--disconnect connection)
              (signal (car error) (cdr error))))))
@@ -1041,6 +1043,7 @@ inside `erwm--disconnect': `delete-process' runs the sentinel at once
   (when (eq connection erwm--connection)
     (remove-hook 'window-state-change-functions #'erwm--on-window-change)
     (remove-hook 'post-command-hook #'erwm--release-keyboard)
+    (erwm--stop-clipboard)
     (setq erwm--connection nil)
     (when erwm-mode
       (erwm-mode -1)))
@@ -1947,6 +1950,164 @@ when a monitor came or went meanwhile; the next done event retries."
   (erwm--send connection configuration 'destroy)
   (setf (erwm--connection-output-change connection) nil))
 
+;;;; Clipboard
+
+;; The kill ring and the Wayland clipboard stay in sync whatever has
+;; the keyboard.  This Emacs reads the clipboard only when it yanks,
+;; and only through wl_data_device, which needs focus (pwaylselect.c).
+;; river offers data-control, which needs no focus but moves data
+;; through file descriptors that erwm's Lisp client cannot pass.  So
+;; erwm runs wl-clipboard's helpers: wl-paste --watch reports each new
+;; clipboard, and wl-copy sets it.  This is EWM's push model
+;; (ewm--handle-selection-changed in ewm.el): every copy lands in the
+;; kill ring, which nothing ever empties.  wl-clipboard-rs is best:
+;; it marks a password manager's entry sensitive and names the MIME
+;; type (wl-paste --help).
+
+;; Defined in the Commands section, with the user's options.
+(defvar erwm-clipboard)
+;; Defined in yank-media.el, which loads when a mode registers a handler.
+(defvar yank-media--registered-handlers)
+
+(defconst erwm--clipboard-script
+  "printf '%s %s ' \"$CLIPBOARD_STATE\" \"${CLIPBOARD_TYPE:-none}\"
+if [ \"$CLIPBOARD_STATE\" = data ]; then base64 -w0; else cat >/dev/null; fi
+echo"
+  "Shell command wl-paste runs for each new clipboard.
+It prints one line: the state, the MIME type, and the data in base64,
+so binary data such as an image needs no file.  A sensitive entry,
+such as a password, is never printed.")
+
+(defconst erwm--clipboard-max-bytes (* 20 1024 1024)
+  "Largest clipboard entry erwm keeps in the kill ring, in bytes.")
+
+(defvar erwm--clipboard-display nil
+  "The display the clipboard helpers talk to: the one erwm runs on.")
+
+(defun erwm--helper-environment ()
+  "Return `process-environment' with WAYLAND_DISPLAY set to erwm's display.
+The clipboard helpers must talk to the river erwm manages, never to
+a compositor the environment names, such as the one around a nested
+river (`erwm--clipboard-display')."
+  (cons (concat "WAYLAND_DISPLAY=" erwm--clipboard-display)
+        process-environment))
+
+(defvar erwm--clipboard-saved nil
+  "(CUT . PASTE): the interprogram functions before erwm took them.")
+
+(defun erwm--start-clipboard (connection)
+  "Start the clipboard sync for CONNECTION, unless `erwm-clipboard' is nil.
+Without wl-paste and wl-copy it says so, and erwm runs without it."
+  (when erwm-clipboard
+    (if (not (and (executable-find "wl-paste") (executable-find "wl-copy")))
+        (message "erwm: Install wl-clipboard-rs to sync the clipboard")
+      (setq erwm--clipboard-saved (cons interprogram-cut-function
+                                        interprogram-paste-function)
+            interprogram-cut-function #'erwm--clipboard-copy
+            interprogram-paste-function #'ignore)
+      (setq erwm--clipboard-display (erwm--connection-display connection))
+      (let ((process-environment (erwm--helper-environment)))
+        (make-process :name "erwm-clipboard" :noquery t
+                      :command (list "wl-paste" "--watch" "sh" "-c"
+                                     erwm--clipboard-script)
+                      :connection-type 'pipe :coding 'binary
+                      :filter #'erwm--clipboard-filter
+                      :sentinel #'ignore)))))
+
+(defun erwm--stop-clipboard ()
+  "Stop the clipboard sync and give back the interprogram functions."
+  (when-let* ((process (get-process "erwm-clipboard")))
+    (delete-process process))
+  (when erwm--clipboard-saved
+    (setq interprogram-cut-function (car erwm--clipboard-saved)
+          interprogram-paste-function (cdr erwm--clipboard-saved)
+          erwm--clipboard-saved nil)))
+
+(defun erwm--clipboard-filter (process chunk)
+  "Add each clipboard entry that PROCESS reports in CHUNK to the kill ring.
+A line may come in pieces, so the rest waits in a process property."
+  (let ((lines (split-string (concat (process-get process 'pending) chunk)
+                             "\n")))
+    (process-put process 'pending (car (last lines)))
+    (dolist (line (butlast lines))
+      (pcase (split-string line " ")
+        (`("data" ,type ,data)
+         (erwm--clipboard-add type (base64-decode-string data)))))))
+
+(defun erwm--clipboard-add (type data)
+  "Put DATA of the MIME TYPE at the front of the kill ring.
+Text stays text; anything else becomes a media entry
+\(`erwm--media-entry').  Empty data, data larger than
+`erwm--clipboard-max-bytes' and the entry already at the front are
+skipped.  The interprogram functions are off meanwhile, so the entry
+does not go back to the clipboard (EWM's echo guard)."
+  (let ((entry (if (string-prefix-p "text/" type)
+                   (decode-coding-string data 'utf-8)
+                 (erwm--media-entry type data))))
+    (cond ((string-empty-p data))
+          ((> (length data) erwm--clipboard-max-bytes)
+           (message "erwm: A %s of %d bytes stays out of the kill ring"
+                    type (length data)))
+          ((equal-including-properties entry (car kill-ring)))
+          (t (let ((interprogram-cut-function nil)
+                   (interprogram-paste-function nil))
+               (kill-new entry))))))
+
+(defun erwm--media-entry (type data)
+  "Return a kill ring entry for DATA of the MIME TYPE, such as an image.
+It reads as \"[TYPE, SIZE]\", so the kill ring lists it.  It keeps
+TYPE and DATA in the property erwm-media, and its yank handler
+\(`erwm--yank-media') hands them to the buffer."
+  (propertize (format "[%s, %s]" type (file-size-human-readable
+                                       (length data)))
+              'erwm-media (cons type data)
+              'yank-handler (list #'erwm--yank-media)))
+
+(defun erwm--yank-media (entry)
+  "Insert the media ENTRY of the kill ring the way the buffer wants.
+A mode that takes media registers a handler for `yank-media', such
+as `org-mode' for images; erwm calls the one that matches.  That list
+is internal to yank-media.el (yank-media--registered-handlers),
+because `yank-media' itself reads only the live clipboard.  Without
+a handler, an image is shown in place, and other media as ENTRY's
+text."
+  (pcase-let* ((`(,type . ,data) (get-text-property 0 'erwm-media entry))
+               (mime (intern type))
+               (handler (cl-loop for (handled . function)
+                                 in (bound-and-true-p
+                                     yank-media--registered-handlers)
+                                 when (if (symbolp handled)
+                                          (eq handled mime)
+                                        (string-match-p handled type))
+                                 return function)))
+    (cond (handler (funcall handler mime data))
+          ((string-prefix-p "image/" type)
+           (insert-image (create-image data nil t) entry))
+          (t (insert entry)))))
+
+(defun erwm--clipboard-copy (text)
+  "Put TEXT, the newest kill, on the Wayland clipboard with wl-copy.
+A media entry goes out as its own data and MIME type.  wl-copy uses
+data-control, so this works whatever has the keyboard; this Emacs
+alone could set the clipboard only with focus (pwaylselect.c).  The
+process gets 5 seconds."
+  (pcase-let* ((`(,type . ,data) (or (get-text-property 0 'erwm-media text)
+                                     (cons nil (encode-coding-string
+                                                text 'utf-8))))
+               (process-environment (erwm--helper-environment))
+               (process (make-process
+                         :name "erwm-copy" :noquery t
+                         :command (if type
+                                      (list "wl-copy" "--type" type)
+                                    (list "wl-copy"))
+                         :connection-type 'pipe :coding 'binary
+                         :sentinel #'ignore)))
+    (process-send-string process data)
+    (process-send-eof process)
+    (run-at-time 5 nil (lambda ()
+                         (when (process-live-p process)
+                           (delete-process process))))))
+
 ;;;; Global keys
 
 ;; The keys of `erwm-mode-map' and `erwm-emacs-keys' reach Emacs even
@@ -2260,6 +2421,18 @@ The guess follows the monitor's size and resolution, as niri and
 GNOME do (`erwm--guess-scale'); river itself starts every monitor at
 scale 1.  Set it to nil when kanshi or wlr-randr manage the monitors,
 so erwm never changes their scale."
+  :type 'boolean
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-clipboard t
+  "Non-nil keeps the kill ring and the Wayland clipboard in sync.
+Each copy in an app lands in the kill ring, images too, and each kill
+goes to the clipboard, whatever has the keyboard.  A password
+manager's entry is left out, and a cleared clipboard empties nothing.
+It needs wl-paste and wl-copy, best from wl-clipboard-rs.  Set it to
+nil when another tool syncs them.  A change takes effect at the next
+start of `erwm-mode'."
   :type 'boolean
   :group 'erwm
   :package-version '(erwm . "0.1.0"))

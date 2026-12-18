@@ -10,6 +10,11 @@
 (require 'erwm)
 (require 'erwm-protocol)
 
+;; Tests run inside the owner's session: the clipboard helpers would
+;; talk to its real compositor, so the sync is off for every test, and
+;; clipboard tests stub the helpers.
+(setq erwm-clipboard nil)
+
 (defconst erwm-test--source
   (expand-file-name "../erwm.el"
                     (file-name-directory (or load-file-name buffer-file-name)))
@@ -1888,6 +1893,130 @@ scale of 0, and while a change still waits for river."
                            compositor head-configuration
                            'zwlr-output-configuration-head-v1 'set-scale)
                           '((2.0))))))))))
+
+;;; Clipboard
+
+(defun erwm-test--clipboard-line (state type data)
+  "Return a watcher line for STATE, TYPE and DATA, as the script prints it."
+  (format "%s %s %s\n" state type (base64-encode-string data t)))
+
+(ert-deftest erwm-test-clipboard-into-kill-ring ()
+  "Each new clipboard entry goes to the front of the kill ring.
+A line may come in pieces.  Sensitive and cleared entries, empty
+data, data that is too large and a repeat of the front are left out;
+an image becomes a media entry.  The entry never goes back out."
+  (let* ((kill-ring nil)
+         (kill-ring-yank-pointer nil)
+         (sent nil)
+         (interprogram-cut-function (lambda (text) (push text sent)))
+         (process (make-pipe-process :name "erwm-test-pipe" :noquery t))
+         (image (unibyte-string #x89 ?P ?N ?G 0 1 2 255))
+         (text (encode-coding-string "héllo" 'utf-8))
+         (line (erwm-test--clipboard-line "data" "text/plain;charset=utf-8"
+                                          text)))
+    (unwind-protect
+        (progn
+          (erwm--clipboard-filter process (substring line 0 10))
+          (should-not kill-ring)
+          (erwm--clipboard-filter process (substring line 10))
+          (should (equal kill-ring '("héllo")))
+          (erwm--clipboard-filter
+           process
+           (concat line
+                   (erwm-test--clipboard-line "sensitive" "text/plain"
+                                              "secret")
+                   (erwm-test--clipboard-line "nil" "none" "")
+                   (erwm-test--clipboard-line "data" "text/plain" "")))
+          (should (equal kill-ring '("héllo")))
+          (let ((erwm--clipboard-max-bytes 4))
+            (erwm--clipboard-filter
+             process (erwm-test--clipboard-line "data" "image/png" image)))
+          (should (= 1 (length kill-ring)))
+          (erwm--clipboard-filter
+           process (erwm-test--clipboard-line "data" "image/png" image))
+          (should (equal (get-text-property 0 'erwm-media (car kill-ring))
+                         (cons "image/png" image)))
+          (should (string-prefix-p "[image/png, " (car kill-ring)))
+          (should-not sent))
+      (delete-process process))))
+
+(ert-deftest erwm-test-yank-media-entry ()
+  "A media entry goes to the buffer's yank-media handler when it yanks.
+Without a handler, media that is no image yanks as its text."
+  (let ((entry (erwm--media-entry "image/png" "PNGDATA"))
+        (other (erwm--media-entry "application/x-thing" "DATA"))
+        (got nil))
+    (with-temp-buffer
+      (yank-media-handler 'image/png
+                          (lambda (type data) (push (list type data) got)))
+      (insert-for-yank entry)
+      (should (equal got '((image/png "PNGDATA")))))
+    (with-temp-buffer
+      (insert-for-yank other)
+      (should (equal (buffer-string) other)))))
+
+(defmacro erwm-test--with-stub-processes (made &rest body)
+  "Run BODY with process functions stubbed; MADE collects each process.
+Each element is (COMMAND ENVIRONMENT SENT-DATA)."
+  (declare (indent 1))
+  `(let ((process (make-symbol "process")))
+     (cl-letf (((symbol-function 'make-process)
+                (lambda (&rest arguments)
+                  (push (list (plist-get arguments :command)
+                              process-environment nil)
+                        ,made)
+                  process))
+               ((symbol-function 'process-send-string)
+                (lambda (_process data)
+                  (setf (nth 2 (car ,made)) data)))
+               ((symbol-function 'process-send-eof) #'ignore)
+               ((symbol-function 'run-at-time) #'ignore))
+       ,@body)))
+
+(ert-deftest erwm-test-kill-goes-to-clipboard ()
+  "A kill goes out with wl-copy on erwm's display; media with its type."
+  (let ((made nil)
+        (erwm--clipboard-display "wayland-river"))
+    (erwm-test--with-stub-processes made
+      (erwm--clipboard-copy "héllo")
+      (erwm--clipboard-copy (erwm--media-entry "image/png" "PNGDATA")))
+    (pcase-let ((`((,media-command ,_ ,media-data)
+                   (,text-command ,text-environment ,text-data))
+                 made))
+      (should (equal text-command '("wl-copy")))
+      (should (equal text-data (encode-coding-string "héllo" 'utf-8)))
+      (should (equal (car text-environment) "WAYLAND_DISPLAY=wayland-river"))
+      (should (equal media-command '("wl-copy" "--type" "image/png")))
+      (should (equal media-data "PNGDATA")))))
+
+(ert-deftest erwm-test-clipboard-start-and-stop ()
+  "The sync starts a watcher on erwm's display and takes the interprogram
+functions; stopping gives them back.  Without the tools, or with
+`erwm-clipboard' nil, nothing changes."
+  (let ((connection (erwm--connection-create :display "wayland-river"))
+        (interprogram-cut-function #'gui-select-text)
+        (interprogram-paste-function #'gui-selection-value)
+        (made nil))
+    (erwm-test--with-stub-processes made
+      (cl-letf (((symbol-function 'executable-find) #'ignore))
+        (let ((erwm-clipboard t))
+          (erwm--start-clipboard connection)))
+      (let ((erwm-clipboard nil))
+        (erwm--start-clipboard connection))
+      (should-not made)
+      (should (eq interprogram-cut-function #'gui-select-text))
+      (cl-letf (((symbol-function 'executable-find) (lambda (_) t)))
+        (let ((erwm-clipboard t))
+          (erwm--start-clipboard connection))))
+    (should (equal (car (car made))
+                   (list "wl-paste" "--watch" "sh" "-c"
+                         erwm--clipboard-script)))
+    (should (equal (car (nth 1 (car made))) "WAYLAND_DISPLAY=wayland-river"))
+    (should (eq interprogram-cut-function #'erwm--clipboard-copy))
+    (should (eq interprogram-paste-function #'ignore))
+    (erwm--stop-clipboard)
+    (should (eq interprogram-cut-function #'gui-select-text))
+    (should (eq interprogram-paste-function #'gui-selection-value))))
 
 ;;; Fullscreen
 
