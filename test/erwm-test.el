@@ -491,26 +491,30 @@ The next event still reaches its listener."
 
 (defmacro erwm-test--with-stub-bus (calls systemd &rest body)
   "Run BODY with D-Bus stubbed, pushing each call that changes state onto
-CALLS.  SYSTEMD nil means no systemd --user on the bus; else it is the
-ActiveState of graphical-session.target, such as \"inactive\".  dbus is
+CALLS.  SYSTEMD nil means no systemd --user on the bus; t means systemd
+with no unit active; a list names the units that are active.  dbus is
 loaded already (top of this file), so erwm's require cannot put the
 real functions back."
   (declare (indent 2))
-  `(cl-letf (((symbol-function 'dbus-setenv)
-              (lambda (bus name value) (push (list bus name value) ,calls)))
-             ((symbol-function 'dbus-list-known-names)
-              (lambda (_bus) (and ,systemd '("org.freedesktop.systemd1"))))
-             ((symbol-function 'dbus-call-method)
-              (lambda (&rest args)
-                (if (equal (nth 4 args) "LoadUnit")
-                    (concat "/unit/" (nth 5 args))
-                  (push args ,calls))))
-             ((symbol-function 'dbus-get-property)
-              (lambda (_bus _service path _interface property)
-                (and (equal path "/unit/graphical-session.target")
-                     (equal property "ActiveState")
-                     ,systemd))))
-     ,@body))
+  `(let ((systemd ,systemd))
+     (cl-letf (((symbol-function 'dbus-setenv)
+                (lambda (bus name value) (push (list bus name value) ,calls)))
+               ((symbol-function 'dbus-list-known-names)
+                (lambda (_bus) (and systemd '("org.freedesktop.systemd1"))))
+               ((symbol-function 'dbus-call-method)
+                (lambda (&rest args)
+                  (if (equal (nth 4 args) "LoadUnit")
+                      (concat "/unit/" (nth 5 args))
+                    (push args ,calls))))
+               ((symbol-function 'dbus-get-property)
+                (lambda (_bus _service path _interface property)
+                  (should (equal property "ActiveState"))
+                  (if (and (listp systemd)
+                           (member (string-remove-prefix "/unit/" path)
+                                   systemd))
+                      "active"
+                    "inactive"))))
+       ,@body)))
 
 (ert-deftest erwm-test-start-and-stop ()
   "Start binds the window manager and exports the environment; stop
@@ -522,7 +526,7 @@ sends stop, then destroy."
             (connection (let ((erwm-session-setup t)
                               (process-environment
                                (list "XDG_CURRENT_DESKTOP=erwm")))
-                          (erwm-test--with-stub-bus calls "inactive"
+                          (erwm-test--with-stub-bus calls t
                             (erwm--start socket))))
             (manager (erwm--connection-manager connection)))
        (should (member (list :session "WAYLAND_DISPLAY" socket) calls))
@@ -2033,6 +2037,26 @@ functions; stopping gives them back.  Without the tools, or with
 
 ;;; Session setup
 
+(defun erwm-test--systemd-call (method &rest arguments)
+  "Return the D-Bus call of systemd's METHOD with ARGUMENTS, as stubbed."
+  (append (list :session "org.freedesktop.systemd1"
+                "/org/freedesktop/systemd1"
+                "org.freedesktop.systemd1.Manager" method)
+          arguments))
+
+(defconst erwm-test--scope-call
+  (erwm-test--systemd-call
+   "StartTransientUnit" (format "erwm-session-%d.scope" (emacs-pid)) "fail"
+   `(:array
+     (:struct "Description" (:variant "erwm session"))
+     (:struct "PIDs" (:variant (:array :uint32 ,(emacs-pid))))
+     (:struct "BindsTo" (:variant (:array "graphical-session.target")))
+     (:struct "Before" (:variant (:array "graphical-session.target")))
+     (:struct "Wants" (:variant (:array "graphical-session-pre.target")))
+     (:struct "After" (:variant (:array "graphical-session-pre.target"))))
+   '(:array :signature "(sa(sv))"))
+  "The call that puts this Emacs in its session scope.")
+
 (ert-deftest erwm-test-export-environment ()
   "erwm gives the session bus and systemd its display and desktop name.
 A desktop name the user set is kept; without systemd only the bus is
@@ -2040,23 +2064,22 @@ told; with `erwm-session-setup' nil nothing happens."
   (let ((connection (erwm--connection-create :display "wayland-river"))
         (calls nil))
     (let ((process-environment (list "XDG_CURRENT_DESKTOP")))
-      (erwm-test--with-stub-bus calls "inactive"
+      (erwm-test--with-stub-bus calls t
         (erwm--set-up-session connection))
       (should-not calls)
       (should-not (getenv "XDG_CURRENT_DESKTOP"))
-      (erwm-test--with-stub-bus calls "inactive"
+      (erwm-test--with-stub-bus calls t
         (let ((erwm-session-setup t))
           (erwm--set-up-session connection)))
       (should (equal (getenv "XDG_CURRENT_DESKTOP") "erwm:river:wlroots")))
     (should (equal (reverse calls)
-                   '((:session "WAYLAND_DISPLAY" "wayland-river")
+                   `((:session "WAYLAND_DISPLAY" "wayland-river")
                      (:session "XDG_CURRENT_DESKTOP" "erwm:river:wlroots")
-                     (:session "org.freedesktop.systemd1"
-                               "/org/freedesktop/systemd1"
-                               "org.freedesktop.systemd1.Manager"
-                               "SetEnvironment"
-                               (:array "WAYLAND_DISPLAY=wayland-river"
-                                       "XDG_CURRENT_DESKTOP=erwm:river:wlroots")))))
+                     ,(erwm-test--systemd-call
+                       "SetEnvironment"
+                       '(:array "WAYLAND_DISPLAY=wayland-river"
+                                "XDG_CURRENT_DESKTOP=erwm:river:wlroots"))
+                     ,erwm-test--scope-call)))
     (setq calls nil)
     (let ((process-environment (list "XDG_CURRENT_DESKTOP=sway")))
       (erwm-test--with-stub-bus calls nil
@@ -2072,12 +2095,31 @@ That session belongs to another desktop, as around a nested river."
   (let ((connection (erwm--connection-create :display "wayland-river"))
         (process-environment (list "XDG_CURRENT_DESKTOP"))
         (calls nil))
-    (erwm-test--with-stub-bus calls "active"
+    (erwm-test--with-stub-bus calls (list "graphical-session.target")
       (let ((erwm-session-setup t)
             (inhibit-message t))
         (erwm--set-up-session connection)))
     (should-not calls)
     (should-not (getenv "XDG_CURRENT_DESKTOP"))))
+
+(ert-deftest erwm-test-session-of-this-emacs ()
+  "A new start of erwm in the Emacs that runs the session sends the
+environment again, and starts no second scope."
+  (let ((connection (erwm--connection-create :display "wayland-river"))
+        (process-environment (list "XDG_CURRENT_DESKTOP=erwm"))
+        (calls nil))
+    (erwm-test--with-stub-bus calls
+        (list "graphical-session.target"
+              (format "erwm-session-%d.scope" (emacs-pid)))
+      (let ((erwm-session-setup t))
+        (erwm--set-up-session connection)))
+    (should (equal (reverse calls)
+                   `((:session "WAYLAND_DISPLAY" "wayland-river")
+                     (:session "XDG_CURRENT_DESKTOP" "erwm")
+                     ,(erwm-test--systemd-call
+                       "SetEnvironment"
+                       '(:array "WAYLAND_DISPLAY=wayland-river"
+                                "XDG_CURRENT_DESKTOP=erwm")))))))
 
 (ert-deftest erwm-test-export-environment-warns ()
   "A D-Bus failure warns, and erwm starts anyway."

@@ -2072,10 +2072,12 @@ this Emacs alone could set the clipboard only with focus
 ;; Xwayland, for the program it starts (main.zig).  So erwm names the
 ;; desktop and gives both its display, as gliver does in code and as
 ;; rau and ashrwm ask the user to do in river's init.  Without this,
-;; xdg-desktop-portal picks no screen sharing backend.  erwm leaves a
-;; graphical session that runs already alone, as niri-session refuses
-;; to start a second niri: such a session belongs to another desktop,
-;; for example the one around a nested river.
+;; xdg-desktop-portal picks no screen sharing backend.  The portal also
+;; waits for graphical-session.target (Requisite in its unit file),
+;; which erwm starts through a systemd scope.  erwm leaves a graphical
+;; session that runs already alone, as niri-session refuses to start a
+;; second niri: such a session belongs to another desktop, for example
+;; the one around a nested river.
 
 ;; Defined in the Commands section, with the user's options.
 (defvar erwm-session-setup)
@@ -2095,18 +2097,25 @@ river and wlroots (the UseIn line of its wlr.portal file).")
 
 (defun erwm--set-up-session (connection)
   "Set up the desktop session for CONNECTION, unless another desktop has it.
-Nothing happens when `erwm-session-setup' is nil.  A failure warns,
-and erwm runs on without it."
+Nothing happens when `erwm-session-setup' is nil.  When this Emacs runs
+the session already, as after a new start of `erwm-mode', only the
+environment goes out again.  The environment goes out before the
+session starts, so the services it starts find it, as in mango
+\(set_activation_env in its main.c).  A failure warns, and erwm runs
+on without it."
   (when erwm-session-setup
     (condition-case error
         (progn
           ;; Without D-Bus support, dbus.el still loads, and
           ;; dbus-call-method signals dbus-error.
           (require 'dbus)
-          (if (erwm--graphical-session-p)
-              (message "erwm: Another desktop runs this session; erwm \
-leaves it alone")
-            (erwm--export-environment connection)))
+          (cond ((erwm--unit-active-p (erwm--session-scope))
+                 (erwm--export-environment connection))
+                ((erwm--unit-active-p "graphical-session.target")
+                 (message "erwm: Another desktop runs this session; erwm \
+leaves it alone"))
+                (t (erwm--export-environment connection)
+                   (erwm--start-session-scope))))
       (dbus-error
        (display-warning
         'erwm (format "Portals and other D-Bus services may not find \
@@ -2122,17 +2131,45 @@ erwm: %s" (cadr error)))))))
          "/org/freedesktop/systemd1" "org.freedesktop.systemd1.Manager"
          method arguments))
 
-(defun erwm--graphical-session-p ()
-  "Return non-nil when systemd --user has a graphical session active.
+(defun erwm--unit-active-p (unit)
+  "Return non-nil when systemd --user runs UNIT.
 graphical-session.target is active while any graphical session runs
-\(systemd.special(7)).  LoadUnit gives its object even when it is not
-loaded, unlike GetUnit (org.freedesktop.systemd1(5))."
+\(systemd.special(7)).  LoadUnit gives a unit's object even when it is
+not loaded, unlike GetUnit (org.freedesktop.systemd1(5))."
   (and (erwm--systemd-p)
        (equal (dbus-get-property
                :session "org.freedesktop.systemd1"
-               (erwm--systemd-call "LoadUnit" "graphical-session.target")
+               (erwm--systemd-call "LoadUnit" unit)
                "org.freedesktop.systemd1.Unit" "ActiveState")
               "active")))
+
+(defun erwm--session-scope ()
+  "Return the name of the systemd scope that holds this Emacs's session."
+  (format "erwm-session-%d.scope" (emacs-pid)))
+
+(defun erwm--start-session-scope ()
+  "Put this Emacs in a systemd scope that starts graphical-session.target.
+The target refuses a direct start, but a unit that binds to it starts
+it (systemd.special(7); RefuseManualStart in systemd.unit(5)).  niri
+and EWM bind their service to it, mango its own mango-session.target;
+erwm needs no unit file, because a transient scope takes the same
+dependencies, as systemd-run --scope -p does (owner's tty run,
+2026-12-18).  graphical-session-pre.target comes first, as
+systemd.special(7) asks.  The session lasts as long as Emacs: the
+scope ends when Emacs exits, and the target with it
+\(StopWhenUnneeded).  Apps that Emacs starts join the scope.  Without
+systemd nothing happens."
+  (when (erwm--systemd-p)
+    (erwm--systemd-call
+     "StartTransientUnit" (erwm--session-scope) "fail"
+     `(:array
+       (:struct "Description" (:variant "erwm session"))
+       (:struct "PIDs" (:variant (:array :uint32 ,(emacs-pid))))
+       (:struct "BindsTo" (:variant (:array "graphical-session.target")))
+       (:struct "Before" (:variant (:array "graphical-session.target")))
+       (:struct "Wants" (:variant (:array "graphical-session-pre.target")))
+       (:struct "After" (:variant (:array "graphical-session-pre.target"))))
+     '(:array :signature "(sa(sv))"))))
 
 (defun erwm--session-variables (connection)
   "Return the (NAME . VALUE) pairs D-Bus services need for CONNECTION."
@@ -2492,11 +2529,13 @@ start of `erwm-mode'."
 erwm then gives D-Bus and systemd --user its display and desktop name,
 so portals, such as the one for screen sharing, and other services
 they start talk to erwm's river.  erwm sets XDG_CURRENT_DESKTOP to
-\"erwm:river:wlroots\" unless it is set.  When a graphical session runs
-already, erwm leaves it alone: it belongs to another desktop, as when
-erwm runs in a nested river.  Set this to nil when your login sets up
-the session itself.  A change takes effect at the next start of
-`erwm-mode'."
+\"erwm:river:wlroots\" unless it is set.  With systemd, erwm also
+starts graphical-session.target, which portals and other session
+services wait for; it runs until Emacs exits.  When a graphical
+session runs already, erwm leaves it alone: it belongs to another
+desktop, as when erwm runs in a nested river.  Set this to nil when
+your login sets up the session itself.  A change takes effect at the
+next start of `erwm-mode'."
   :type 'boolean
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
