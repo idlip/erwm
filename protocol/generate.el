@@ -28,7 +28,8 @@
     ("river-libinput-config-v1.xml")
     ("river-xkb-config-v1.xml")
     ("river-virtual-keyboard-v1.xml")
-    ("river-touch-gestures-v1.xml"))
+    ("river-touch-gestures-v1.xml")
+    ("wlr-output-management-unstable-v1.xml"))
   "Each entry is (FILE INTERFACE...).  No INTERFACE means all of them.")
 
 (defun erwm-generate--symbol (name)

@@ -272,8 +272,16 @@ its interface: erwm keeps window data in its own tables."
                   :documentation "Id of the output layer surfaces open on.")
   (locked nil :documentation "Non-nil while river has the session locked.")
   (keys-off nil :documentation "Non-nil while erwm has its key bindings off.")
+  (output-manager nil :documentation "Id of the zwlr_output_manager_v1 object.")
+  (heads (make-hash-table)
+         :documentation "The `erwm--head' of each zwlr_output_head_v1, by id.")
+  (mode-sizes (make-hash-table)
+              :documentation "(WIDTH . HEIGHT) of each zwlr_output_mode_v1.")
+  (output-serial nil :documentation "Serial of the last output manager done.")
+  (output-change nil
+                 :documentation "(CONFIGURATION . HEADS) river has to answer.")
   (layer-exclusive nil
-                   :documentation "Non-nil while a layer surface holds the keys.")
+                   :documentation "Non-nil while a layer surface has the keys.")
   (keys (make-hash-table)
         :documentation "(SEAT . EVENT) of each river_xkb_binding_v1, by id.")
   (new-keys nil :documentation "Ids of key bindings not enabled yet.")
@@ -699,6 +707,7 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (erwm--add-output-listeners connection)
           (erwm--add-key-listeners connection)
           (erwm--add-layer-listeners connection)
+          (erwm--add-head-listeners connection)
           (erwm--tag-frames connection (erwm--emacs-frames))
           (setf (erwm--connection-manager connection)
                 (erwm--bind connection 'river-window-manager-v1))
@@ -706,6 +715,8 @@ roundtrip lets river's unavailable event arrive before erwm returns."
                 (erwm--bind connection 'river-xkb-bindings-v1))
           (setf (erwm--connection-layer-shell connection)
                 (erwm--bind connection 'river-layer-shell-v1))
+          (setf (erwm--connection-output-manager connection)
+                (erwm--bind connection 'zwlr-output-manager-v1))
           (erwm--roundtrip connection erwm--answer-seconds)
           (setq erwm--connection connection)
           (add-hook 'window-state-change-functions #'erwm--on-window-change)
@@ -811,7 +822,7 @@ The record owns these facts; the buffer of an app links back to it."
   (told nil :documentation "Non-nil once erwm told it what it supports.")
   (fullscreen nil :documentation "Non-nil while the app should be fullscreen.")
   (fullscreen-output nil
-                     :documentation "Id of the output river shows it fullscreen on."))
+                     :documentation "Id of its fullscreen output in river."))
 
 (defvar-local erwm--app nil
   "The `erwm--window' record of the app this buffer shows.")
@@ -1728,6 +1739,214 @@ them non-exclusively."
     (erwm--send connection (erwm--window-id window) 'hide)
     (setf (erwm--window-box window) nil)))
 
+;;;; Output configuration
+
+;; river starts each output at scale 1 and leaves mode, scale and
+;; position to clients of wlr-output-management (river/Output.zig,
+;; river/OutputManager.zig), the protocol wlr-randr and kanshi speak.
+;; erwm speaks it too, so a monitor gets a sharp scale with no outside
+;; tool: the user's value from `erwm-output-config', else a guess from
+;; its size (`erwm--guess-scale'), applied once when the monitor
+;; appears.  The protocol is wlr-output-management-unstable-v1.xml in
+;; protocol/.  EWM has the same option (ewm-output-config).  Uses:
+;; Connection.
+
+;; Defined in the Commands section, with the user's options.
+(defvar erwm-output-config)
+(defvar erwm-output-guess-scale)
+
+(cl-defstruct (erwm--head (:constructor erwm--head-create)
+                          (:copier nil))
+  "A monitor as wlr-output-management reports it."
+  (id nil :documentation "Id of the zwlr_output_head_v1 object.")
+  (name nil :documentation "Connector name, such as eDP-1.")
+  (make nil :documentation "Manufacturer, or nil.")
+  (model nil :documentation "Model, or nil.")
+  (serial nil :documentation "Serial number, or nil.")
+  (size '(0 . 0) :documentation "(WIDTH . HEIGHT) in millimetres; 0 unknown.")
+  (enabled nil :documentation "Non-nil while the monitor is on.")
+  (mode nil :documentation "Id of its current zwlr_output_mode_v1.")
+  (scale 1.0 :documentation "Its current scale.")
+  (handled nil :documentation "Non-nil once erwm set or kept its scale."))
+
+(defun erwm--add-head-listeners (connection)
+  "Listen on CONNECTION to the monitors wlr-output-management reports."
+  (dolist (fact '((name . name) (make . make) (model . model)
+                  (serial-number . serial) (current-mode . mode)
+                  (scale . scale)))
+    (erwm--add-listener connection 'zwlr-output-head-v1 (car fact)
+                        (erwm--head-store (cdr fact))))
+  (dolist (entry '((zwlr-output-manager-v1 head erwm--on-head)
+                   (zwlr-output-manager-v1 done erwm--on-heads-done)
+                   (zwlr-output-head-v1 physical-size erwm--on-head-size)
+                   (zwlr-output-head-v1 enabled erwm--on-head-enabled)
+                   (zwlr-output-head-v1 finished erwm--on-head-finished)
+                   (zwlr-output-mode-v1 size erwm--on-mode-size)
+                   (zwlr-output-mode-v1 finished erwm--on-mode-finished)
+                   (zwlr-output-configuration-v1
+                    succeeded erwm--on-output-change-done)
+                   (zwlr-output-configuration-v1
+                    failed erwm--on-output-change-failed)
+                   (zwlr-output-configuration-v1
+                    cancelled erwm--on-output-change-cancelled)))
+    (erwm--add-listener connection (nth 0 entry) (nth 1 entry) (nth 2 entry))))
+
+(defun erwm--on-head (connection _manager id)
+  "Keep a record of the new monitor ID on CONNECTION."
+  (puthash id (erwm--head-create :id id) (erwm--connection-heads connection)))
+
+(defun erwm--head-store (slot)
+  "Return a listener that stores its one value in SLOT of the monitor.
+The monitor events name, make, model, serial_number, current_mode and
+scale each carry one value (zwlr_output_head_v1)."
+  (lambda (connection id value)
+    (let ((head (gethash id (erwm--connection-heads connection))))
+      (setf (cl-struct-slot-value 'erwm--head slot head) value))))
+
+(defun erwm--on-head-size (connection id width height)
+  "Store WIDTH and HEIGHT, in millimetres, of the monitor ID on CONNECTION."
+  (setf (erwm--head-size (gethash id (erwm--connection-heads connection)))
+        (cons width height)))
+
+(defun erwm--on-head-enabled (connection id enabled)
+  "Store whether the monitor ID on CONNECTION is on, from ENABLED."
+  (setf (erwm--head-enabled (gethash id (erwm--connection-heads connection)))
+        (/= enabled 0)))
+
+(defun erwm--on-head-finished (connection id)
+  "Forget the monitor ID on CONNECTION, which is gone, and release it.
+It is the compositor's id, so erwm forgets it at once
+\(zwlr_output_head_v1.finished)."
+  (remhash id (erwm--connection-heads connection))
+  (erwm--send connection id 'release)
+  (erwm--forget-object connection id))
+
+(defun erwm--on-mode-size (connection id width height)
+  "Store WIDTH and HEIGHT, in pixels, of the mode ID on CONNECTION."
+  (puthash id (cons width height) (erwm--connection-mode-sizes connection)))
+
+(defun erwm--on-mode-finished (connection id)
+  "Forget the mode ID on CONNECTION, which is gone, and release it."
+  (remhash id (erwm--connection-mode-sizes connection))
+  (erwm--send connection id 'release)
+  (erwm--forget-object connection id))
+
+(defun erwm--on-heads-done (connection _manager serial)
+  "Keep SERIAL and give each new monitor on CONNECTION its scale.
+SERIAL names the state a configuration builds on; river cancels one
+made from an older state (zwlr_output_manager_v1.done)."
+  (setf (erwm--connection-output-serial connection) serial)
+  (unless (erwm--connection-output-change connection)
+    (erwm--scale-new-heads connection)))
+
+(defun erwm--scale-new-heads (connection)
+  "Set the wanted scale of each monitor on CONNECTION that erwm has not handled.
+A monitor whose scale is right already needs no configuration."
+  (let ((changes nil))
+    (maphash (lambda (_id head)
+               (when (and (erwm--head-enabled head)
+                          (not (erwm--head-handled head)))
+                 (setf (erwm--head-handled head) t)
+                 (let ((scale (erwm--wanted-scale connection head)))
+                   (when (and scale
+                              (> (abs (- scale (erwm--head-scale head))) 0.004))
+                     (push (cons head scale) changes)))))
+             (erwm--connection-heads connection))
+    (when changes
+      (erwm--apply-scales connection changes))))
+
+(defun erwm--apply-scales (connection changes)
+  "Ask river on CONNECTION to apply CHANGES, a list of (HEAD . SCALE).
+A configuration must name every monitor, on or off, so erwm enables
+each one that is on, as it is, and sets the scale only where CHANGES
+asks (zwlr_output_configuration_v1)."
+  (let ((configuration
+         (erwm--send connection (erwm--connection-output-manager connection)
+                     'create-configuration
+                     (erwm--connection-output-serial connection))))
+    (maphash (lambda (id head)
+               (if (not (erwm--head-enabled head))
+                   (erwm--send connection configuration 'disable-head id)
+                 (let ((head-configuration
+                        (erwm--send connection configuration 'enable-head id))
+                       (scale (alist-get head changes)))
+                   (when scale
+                     (erwm--send connection head-configuration 'set-scale
+                                 scale)))))
+             (erwm--connection-heads connection))
+    (erwm--send connection configuration 'apply)
+    (setf (erwm--connection-output-change connection)
+          (cons configuration (mapcar #'car changes)))))
+
+(defun erwm--wanted-scale (connection head)
+  "Return the scale HEAD on CONNECTION should have, or nil to keep it.
+That is its :scale in `erwm-output-config', else the guess when
+`erwm-output-guess-scale' is non-nil and its mode is known."
+  (let ((setting (erwm--head-setting head))
+        (pixels (gethash (erwm--head-mode head)
+                         (erwm--connection-mode-sizes connection))))
+    (or (plist-get setting :scale)
+        (and erwm-output-guess-scale pixels
+             (erwm--guess-scale (erwm--head-size head) pixels)))))
+
+(defun erwm--head-setting (head)
+  "Return the plist of HEAD in `erwm-output-config', or nil.
+An entry names the monitor by its connector, such as eDP-1, or by
+\"MAKE MODEL SERIAL\", which survives a move to another port, as in
+EWM (ewm-output-config)."
+  (let ((long-name (string-join (delq nil (list (erwm--head-make head)
+                                                (erwm--head-model head)
+                                                (erwm--head-serial head)))
+                                " ")))
+    (cdr (or (assoc (erwm--head-name head) erwm-output-config)
+             (assoc long-name erwm-output-config)))))
+
+(defun erwm--guess-scale (size pixels)
+  "Return a scale for a monitor of SIZE millimetres showing PIXELS.
+SIZE and PIXELS are (WIDTH . HEIGHT).  This is niri's rule, taken from
+GNOME's Mutter (guess_monitor_scale in niri's src/utils/scale.rs):
+aim at 135 pixels per inch below a 20 inch diagonal and 110 above,
+then take the nearest step of 0.25 from 1 to 4 that leaves at least
+800x480 logical pixels.  An unknown size gives 1."
+  (let ((width-mm (car size)) (height-mm (cdr size))
+        (width (car pixels)) (height (cdr pixels)))
+    (if (or (zerop width-mm) (zerop height-mm))
+        1.0
+      (let* ((inches (/ (sqrt (+ (* width-mm width-mm) (* height-mm height-mm)))
+                        25.4))
+             (ideal (/ (/ (sqrt (+ (* width width) (* height height))) inches)
+                       (if (< inches 20) 135.0 110.0)))
+             (best 1.0))
+        (cl-loop for step from 4 to 16
+                 for scale = (/ step 4.0)
+                 when (and (>= (* (round width scale) (round height scale))
+                               (* 800 480))
+                           (< (abs (- scale ideal)) (abs (- best ideal))))
+                 do (setq best scale))
+        best))))
+
+(defun erwm--on-output-change-done (connection configuration)
+  "Destroy CONFIGURATION on CONNECTION: river applied it."
+  (erwm--end-output-change connection configuration))
+
+(defun erwm--on-output-change-failed (connection configuration)
+  "Destroy CONFIGURATION on CONNECTION and warn: river refused it."
+  (display-warning 'erwm "River refused the monitor scale; see its log")
+  (erwm--end-output-change connection configuration))
+
+(defun erwm--on-output-change-cancelled (connection configuration)
+  "Destroy CONFIGURATION on CONNECTION and try its monitors again.
+river cancels a configuration made from an older state, for example
+when a monitor came or went meanwhile; the next done event retries."
+  (dolist (head (cdr (erwm--connection-output-change connection)))
+    (setf (erwm--head-handled head) nil))
+  (erwm--end-output-change connection configuration))
+
+(defun erwm--end-output-change (connection configuration)
+  "Destroy CONFIGURATION on CONNECTION, which river has answered."
+  (erwm--send connection configuration 'destroy)
+  (setf (erwm--connection-output-change connection) nil))
+
 ;;;; Global keys
 
 ;; The keys of `erwm-mode-map' and `erwm-emacs-keys' reach Emacs even
@@ -1987,6 +2206,29 @@ foreground of `window-divider'."
   "Width of the border around a floating app, in logical pixels.
 0 draws none.  A change takes effect when a float is placed again."
   :type 'natnum
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-output-config nil
+  "Settings of each monitor, as an alist of (OUTPUT . PLIST).
+OUTPUT is the connector name, such as \"eDP-1\", or \"MAKE MODEL
+SERIAL\", such as \"Dell U2722D ABC123\", which survives a move to
+another port.  PLIST may hold :scale, a number such as 1.5.  erwm
+applies it when the monitor appears; without it, see
+`erwm-output-guess-scale'.  Tools such as wlr-randr and kanshi still
+work.  EWM has an option of the same shape (ewm-output-config)."
+  :type '(alist :key-type (string :tag "Output")
+                :value-type (plist :options ((:scale number))))
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-output-guess-scale t
+  "Non-nil gives a monitor with no :scale in `erwm-output-config' a guess.
+The guess follows the monitor's size and resolution, as niri and
+GNOME do (`erwm--guess-scale'); river itself starts every monitor at
+scale 1.  Set it to nil when kanshi or wlr-randr manage the monitors,
+so erwm never changes their scale."
+  :type 'boolean
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
 

@@ -455,7 +455,67 @@
       (cancel)
       (finger-count uint)
       (delta-motion int int)
-      (scale fixed)]))
+      (scale fixed)])
+    (zwlr-output-manager-v1
+     :version 4
+     :requests
+     [(create-configuration (new-id zwlr-output-configuration-v1) uint)
+      (stop)]
+     :events
+     [(head (new-id zwlr-output-head-v1))
+      (done uint)
+      (finished)])
+    (zwlr-output-head-v1
+     :version 4
+     :requests
+     [(release)]
+     :events
+     [(name string)
+      (description string)
+      (physical-size int int)
+      (mode (new-id zwlr-output-mode-v1))
+      (enabled int)
+      (current-mode object)
+      (position int int)
+      (transform int)
+      (scale fixed)
+      (finished)
+      (make string)
+      (model string)
+      (serial-number string)
+      (adaptive-sync uint)])
+    (zwlr-output-mode-v1
+     :version 3
+     :requests
+     [(release)]
+     :events
+     [(size int int)
+      (refresh int)
+      (preferred)
+      (finished)])
+    (zwlr-output-configuration-v1
+     :version 4
+     :requests
+     [(enable-head (new-id zwlr-output-configuration-head-v1) object)
+      (disable-head object)
+      (apply)
+      (test)
+      (destroy)]
+     :events
+     [(succeeded)
+      (failed)
+      (cancelled)])
+    (zwlr-output-configuration-head-v1
+     :version 4
+     :requests
+     [(set-mode object)
+      (set-custom-mode int int int)
+      (set-position int int)
+      (set-transform int)
+      (set-scale fixed)
+      (set-adaptive-sync uint)]
+     :events
+     []))
   "Wayland interfaces erwm can speak, from the XML in protocol/.
 Each entry is (INTERFACE :version VERSION :requests REQUESTS :events
 EVENTS).  REQUESTS and EVENTS are vectors indexed by opcode.  Each

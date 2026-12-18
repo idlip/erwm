@@ -232,8 +232,8 @@ The opcode and the argument types come from the protocol table."
 (defun erwm-test--fake-river (&optional mode)
   "Return a RESPOND function that answers like river.
 It answers sync, offers river_window_manager_v1,
-river_xkb_bindings_v1 and river_layer_shell_v1, and answers stop with
-finished.  MODE `unavailable' answers bind with unavailable, as river
+river_xkb_bindings_v1, river_layer_shell_v1 and zwlr_output_manager_v1,
+and answers stop with finished.  MODE `unavailable' answers bind with unavailable, as river
 does when another window manager runs; MODE `no-manager' offers no
 global at all."
   (let ((objects (list (cons 1 'wl-display))))
@@ -256,7 +256,9 @@ global at all."
              (erwm-test--send-event process (car arguments) 'wl-registry
                                     'global 8 "river_xkb_bindings_v1" 3)
              (erwm-test--send-event process (car arguments) 'wl-registry
-                                    'global 9 "river_layer_shell_v1" 1)))
+                                    'global 9 "river_layer_shell_v1" 1)
+             (erwm-test--send-event process (car arguments) 'wl-registry
+                                    'global 10 "zwlr_output_manager_v1" 4)))
           ('bind
            (push (cons (nth 3 arguments) (erwm--wire-symbol (nth 1 arguments)))
                  objects)
@@ -499,7 +501,7 @@ The next event still reaches its listener."
                           (member (list manager 1)
                                   (erwm-test--requests (funcall compositor)))))
        (should (equal (erwm-test--requests (funcall compositor))
-                      (list '(1 1) '(1 0) '(2 0) '(2 0) '(2 0) '(1 0)
+                      (list '(1 1) '(1 0) '(2 0) '(2 0) '(2 0) '(2 0) '(1 0)
                             (list manager 0) '(1 0) (list manager 1))))))))
 
 (ert-deftest erwm-test-mode-starts-and-stops ()
@@ -584,11 +586,14 @@ Return the manager's id."
           (erwm--send connection 2 'bind 8 "river_xkb_bindings_v1" 3))
     (setf (erwm--connection-layer-shell connection)
           (erwm--send connection 2 'bind 9 "river_layer_shell_v1" 1))
+    (setf (erwm--connection-output-manager connection)
+          (erwm--send connection 2 'bind 10 "zwlr_output_manager_v1" 4))
     (erwm--add-manager-listeners connection)
     (erwm--add-app-listeners connection)
     (erwm--add-output-listeners connection)
     (erwm--add-key-listeners connection)
     (erwm--add-layer-listeners connection)
+    (erwm--add-head-listeners connection)
     manager))
 
 (defun erwm-test--opcode (interface request)
@@ -1696,6 +1701,144 @@ until the user clicks a window."
     (should (equal (erwm--floating-box output '(400 . 200) nil '(0 . 0))
                    '(300 220 400 200)))))
 
+;;; Output configuration
+
+(ert-deftest erwm-test-guess-scale ()
+  "The scale guess follows niri's rule and its test monitors.
+Sizes in millimetres for 16:9 screens of the named diagonal."
+  (pcase-dolist (`(,size ,pixels ,expected)
+                 '(((598 . 336) (3840 . 2160) 1.5)    ; 27" 4K
+                   ((553 . 311) (3840 . 2160) 1.5)    ; 25" 4K, ideal 1.60
+                   ((509 . 286) (3840 . 2160) 1.75)   ; 23" 4K, ideal 1.74
+                   ((509 . 286) (1920 . 1080) 1.0)    ; 23" 1080p
+                   ((65 . 130) (720 . 1440) 1.5)      ; Librem 5: 2 is too small
+                   ((302 . 189) (2880 . 1800) 1.75)   ; 14" laptop: 135 dpi aim
+                   ((0 . 0) (1920 . 1080) 1.0)        ; size unknown
+                   ((0 . 300) (1920 . 1080) 1.0)))    ; half unknown
+    (should (equal (list size pixels (erwm--guess-scale size pixels))
+                   (list size pixels expected)))))
+
+(ert-deftest erwm-test-head-setting ()
+  "A monitor's setting is found by connector or by make, model and serial."
+  (let ((head (erwm--head-create :name "DP-1" :make "Dell" :model "U2722D"
+                                 :serial "ABC123")))
+    (let ((erwm-output-config '(("DP-1" :scale 1.25))))
+      (should (equal (erwm--head-setting head) '(:scale 1.25))))
+    (let ((erwm-output-config '(("Dell U2722D ABC123" :scale 2))))
+      (should (equal (erwm--head-setting head) '(:scale 2))))
+    (let ((erwm-output-config '(("HDMI-A-1" :scale 2))))
+      (should-not (erwm--head-setting head)))))
+
+(defun erwm-test--announce-heads (compositor connection serial)
+  "Announce a 27 inch 4K monitor eDP-1, on, and a second monitor, off.
+Then send done with SERIAL from COMPOSITOR to CONNECTION."
+  (let ((manager (erwm--connection-output-manager connection)))
+    (erwm-test--send-event compositor manager 'zwlr-output-manager-v1
+                           'head #xff000020)
+    (erwm-test--send-event compositor #xff000020 'zwlr-output-head-v1
+                           'name "eDP-1")
+    (erwm-test--send-event compositor #xff000020 'zwlr-output-head-v1
+                           'physical-size 598 336)
+    (erwm-test--send-event compositor #xff000020 'zwlr-output-head-v1
+                           'mode #xff000021)
+    (erwm-test--send-event compositor #xff000021 'zwlr-output-mode-v1
+                           'size 3840 2160)
+    (erwm-test--send-event compositor #xff000020 'zwlr-output-head-v1
+                           'current-mode #xff000021)
+    (erwm-test--send-event compositor #xff000020 'zwlr-output-head-v1
+                           'enabled 1)
+    (erwm-test--send-event compositor #xff000020 'zwlr-output-head-v1
+                           'scale 1.0)
+    (erwm-test--send-event compositor manager 'zwlr-output-manager-v1
+                           'head #xff000030)
+    (erwm-test--send-event compositor #xff000030 'zwlr-output-head-v1
+                           'name "HDMI-A-1")
+    (erwm-test--send-event compositor #xff000030 'zwlr-output-head-v1
+                           'enabled 0)
+    (erwm-test--send-event compositor manager 'zwlr-output-manager-v1
+                           'done serial)))
+
+(defun erwm-test--output-configurations (compositor connection)
+  "Return the (ID SERIAL) of each create_configuration COMPOSITOR got."
+  (erwm-test--request-arguments compositor
+                                (erwm--connection-output-manager connection)
+                                'zwlr-output-manager-v1
+                                'create-configuration))
+
+(ert-deftest erwm-test-new-monitor-gets-its-scale ()
+  "A new monitor gets its scale in a configuration that names every monitor.
+The guess applies without a setting, a setting wins over it, and with
+the guess off and no setting erwm sends nothing.  A monitor is handled
+once; a cancelled configuration is tried again at the next done."
+  (pcase-dolist (`(,config ,guess ,expected)
+                 '((nil t 1.5) ((("eDP-1" :scale 1.25)) t 1.25) (nil nil nil)
+                   ;; A monitor at the wanted scale needs no configuration.
+                   ((("eDP-1" :scale 1.0)) t nil)))
+    (let ((erwm-output-config config)
+          (erwm-output-guess-scale guess))
+      (erwm-test--with-fake-compositor
+       (lambda (connection compositor)
+         (erwm-test--manager connection)
+         (erwm-test--announce-heads compositor connection 7)
+         (if (not expected)
+             (progn (accept-process-output nil 0.1)
+                    (should-not (erwm-test--output-configurations
+                                 compositor connection)))
+           (erwm-test--wait (lambda ()
+                              (erwm-test--output-configurations compositor
+                                                                connection)))
+           (let* ((configuration (car (car (erwm-test--output-configurations
+                                            compositor connection))))
+                  (enabled (erwm-test--request-arguments
+                            compositor configuration
+                            'zwlr-output-configuration-v1 'enable-head)))
+             (erwm-test--wait (lambda ()
+                                (erwm-test--request-arguments
+                                 compositor configuration
+                                 'zwlr-output-configuration-v1 'apply)))
+             (should (equal (cdr (car (erwm-test--output-configurations
+                                       compositor connection)))
+                            '(7)))
+             (should (equal (mapcar #'cadr enabled) '(#xff000020)))
+             (should (equal (erwm-test--request-arguments
+                             compositor configuration
+                             'zwlr-output-configuration-v1 'disable-head)
+                            '((#xff000030))))
+             (should (equal (erwm-test--request-arguments
+                             compositor (car (car enabled))
+                             'zwlr-output-configuration-head-v1 'set-scale)
+                            (list (list expected))))
+             ;; Cancelled: destroyed, and tried again at the next done.
+             (erwm-test--send-event compositor configuration
+                                    'zwlr-output-configuration-v1 'cancelled)
+             (erwm-test--send-event compositor
+                                    (erwm--connection-output-manager
+                                     connection)
+                                    'zwlr-output-manager-v1 'done 8)
+             (erwm-test--wait (lambda ()
+                                (= 2 (length (erwm-test--output-configurations
+                                              compositor connection)))))
+             (should (erwm-test--request-arguments
+                      compositor configuration
+                      'zwlr-output-configuration-v1 'destroy))
+             ;; Succeeded: no third configuration at the next done.
+             (let ((second (car (nth 1 (erwm-test--output-configurations
+                                        compositor connection)))))
+               (erwm-test--send-event compositor second
+                                      'zwlr-output-configuration-v1
+                                      'succeeded)
+               (erwm-test--send-event compositor
+                                      (erwm--connection-output-manager
+                                       connection)
+                                      'zwlr-output-manager-v1 'done 9)
+               (erwm-test--wait (lambda ()
+                                  (erwm-test--request-arguments
+                                   compositor second
+                                   'zwlr-output-configuration-v1 'destroy)))
+               (accept-process-output nil 0.1)
+               (should (= 2 (length (erwm-test--output-configurations
+                                     compositor connection))))))))))))
+
 ;;; Fullscreen
 
 (ert-deftest erwm-test-fullscreen-is-buffer-state ()
@@ -1926,8 +2069,8 @@ the frame leaves fullscreen and is placed again."
                (manage)
                (erwm-test--wait (lambda () (= 2 (count frame
                                                        'exit-fullscreen))))
-               (erwm-test--wait (lambda () (= 3 (count frame
-                                                       'propose-dimensions))))))))
+               (erwm-test--wait
+                (lambda () (= 3 (count frame 'propose-dimensions))))))))
       (set-frame-parameter (selected-frame) 'title old-title)
       (set-frame-parameter (selected-frame) 'erwm-zoom nil)
       (erwm-test--kill-app-buffers)
