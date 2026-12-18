@@ -243,8 +243,8 @@ The opcode and the argument types come from the protocol table."
   "Return a RESPOND function that answers like river.
 It answers sync, offers river_window_manager_v1,
 river_xkb_bindings_v1, river_layer_shell_v1, zwlr_output_manager_v1
-wp_cursor_shape_manager_v1 and river_input_manager_v1, and answers
-stop with finished.  MODE `unavailable' answers bind with unavailable, as river
+wp_cursor_shape_manager_v1, river_input_manager_v1 and
+river_libinput_config_v1, and answers stop with finished.  MODE `unavailable' answers bind with unavailable, as river
 does when another window manager runs; MODE `no-manager' offers no
 global at all."
   (let ((objects (list (cons 1 'wl-display))))
@@ -274,7 +274,9 @@ global at all."
                                     'global 11 "wp_cursor_shape_manager_v1"
                                     2)
              (erwm-test--send-event process (car arguments) 'wl-registry
-                                    'global 12 "river_input_manager_v1" 2)))
+                                    'global 12 "river_input_manager_v1" 2)
+             (erwm-test--send-event process (car arguments) 'wl-registry
+                                    'global 13 "river_libinput_config_v1" 2)))
           ('bind
            (push (cons (nth 3 arguments) (erwm--wire-symbol (nth 1 arguments)))
                  objects)
@@ -542,6 +544,13 @@ sends stop, then destroy."
        (should (erwm--connection-input-manager connection))
        (should (gethash '(river-input-device-v1 . done)
                         (erwm--connection-listeners connection)))
+       (should (erwm--connection-libinput-config connection))
+       (dolist (event '((river-libinput-device-v1 . tap-current)
+                        (river-libinput-device-v1 . input-device)
+                        (river-libinput-device-v1 . done)
+                        (river-libinput-device-v1 . removed)
+                        (river-libinput-result-v1 . unsupported)))
+         (should (gethash event (erwm--connection-listeners connection))))
        (should (eq (erwm--object-interface connection manager)
                    'river-window-manager-v1))
        (should (eq erwm--connection connection))
@@ -558,7 +567,7 @@ sends stop, then destroy."
                                   (erwm-test--requests (funcall compositor)))))
        (should (equal (erwm-test--requests (funcall compositor))
                       (list '(1 1) '(1 0) '(2 0) '(2 0) '(2 0) '(2 0) '(2 0)
-                            '(2 0) '(1 0)
+                            '(2 0) '(2 0) '(1 0)
                             (list manager 0) '(1 0) (list manager 1))))))))
 
 (ert-deftest erwm-test-mode-starts-and-stops ()
@@ -2210,6 +2219,103 @@ a removed device is destroyed and forgotten."
           (should (equal (car sent) '(20 destroy)))
           (should-not (erwm--find-input-device connection 20)))
       (set-default-toplevel-value 'erwm-input-config old))))
+
+(defun erwm-test--announce-libinput (connection id input-device facts)
+  "Announce libinput device ID of INPUT-DEVICE on CONNECTION with FACTS.
+FACTS is a plist such as (:tap-support 1 :tap-current 0), sent as
+river sends it, then done."
+  (erwm--on-libinput-input-device connection id input-device)
+  (cl-loop for (key value) on facts by #'cddr
+           do (erwm--note-libinput-fact connection id key value))
+  (erwm--on-libinput-done connection id))
+
+(defconst erwm-test--touchpad-facts
+  '(:tap-support 1 :tap-default 0 :tap-current 0
+    :natural-scroll-support 1 :natural-scroll-default 0
+    :natural-scroll-current 0
+    :dwt-support 1 :dwt-default 0 :dwt-current 0
+    :accel-profiles-support 3 :accel-profile-default 2
+    :accel-profile-current 2)
+  "Facts of a touchpad as river reports them: tap, natural scrolling and
+dwt off.")
+
+(ert-deftest erwm-test-touchpad-defaults ()
+  "A touchpad gets erwm's default: tap, natural scroll and dwt are sent;
+the accel profile already has the wanted value."
+  (let ((connection (erwm--connection-create))
+        (erwm-input-config (eval (car (get 'erwm-input-config
+                                           'standard-value))))
+        (sent nil))
+    (erwm-test--with-stub-send sent
+      (erwm-test--announce-input connection 20 1 "Touchpad")
+      (erwm-test--announce-libinput connection 40 20
+                                    erwm-test--touchpad-facts))
+    (should (equal (seq-filter (lambda (request) (eq (car request) 40)) sent)
+                   '((40 set-dwt 1) (40 set-natural-scroll 1) (40 set-tap 1))))
+    (should (equal (gethash 103 (erwm--connection-libinput-results
+                                 connection))
+                   '("Touchpad" . :tap)))
+    (should (equal (gethash 104 (erwm--connection-libinput-results
+                                 connection))
+                   '("Touchpad" . :natural-scroll)))))
+
+(ert-deftest erwm-test-libinput-reset-and-validate ()
+  "A setting left out goes back to the default; an unknown value warns
+and sends nothing; a mouse takes the mouse entry, and a setting the
+device lacks (no current value from river) is not sent."
+  (let ((connection (erwm--connection-create))
+        (sent nil)
+        (warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings))))
+      (erwm-test--with-stub-send sent
+        (let ((erwm-input-config '((touchpad :accel-profile fast))))
+          (erwm-test--announce-input connection 20 1 "Touchpad")
+          (erwm-test--announce-libinput
+           connection 40 20
+           (plist-put (copy-sequence erwm-test--touchpad-facts)
+                      :tap-current 1)))
+        (let ((erwm-input-config '((mouse :accel-profile flat :dwt t))))
+          (erwm-test--announce-input connection 21 1 "Mouse")
+          (erwm-test--announce-libinput
+           connection 41 21 '(:tap-support 0 :accel-profile-default 2
+                              :accel-profile-current 2)))))
+    (should (member '(40 set-tap 0) sent))
+    (should-not (assq 'set-accel-profile
+                      (mapcar #'cdr (seq-filter (lambda (request)
+                                                  (eq (car request) 40))
+                                                sent))))
+    (should (member '(41 set-accel-profile 1) sent))
+    (should-not (assq 'set-dwt (mapcar #'cdr sent)))
+    (should (equal warnings '("erwm-input-config: fast is not valid for \
+:accel-profile")))))
+
+(ert-deftest erwm-test-libinput-result ()
+  "A refused setting is reported with its device; success is silent; a
+removed libinput device is destroyed and unlinked."
+  (let ((connection (erwm--connection-create))
+        (sent nil)
+        (messages nil))
+    (puthash 90 '("Touchpad" . :dwt)
+             (erwm--connection-libinput-results connection))
+    (puthash 91 '("Touchpad" . :tap)
+             (erwm--connection-libinput-results connection))
+    (cl-letf (((symbol-function 'message)
+               (lambda (format &rest arguments)
+                 (push (apply #'format format arguments) messages))))
+      (erwm--on-libinput-result connection 90 'unsupported)
+      (erwm--on-libinput-result connection 91 'success))
+    (should (equal messages '("erwm: Touchpad: :dwt is not supported")))
+    (should (= 0 (hash-table-count (erwm--connection-libinput-results
+                                    connection))))
+    (erwm-test--with-stub-send sent
+      (erwm-test--announce-input connection 20 1 "Touchpad")
+      (erwm--on-libinput-input-device connection 40 20)
+      (erwm--on-libinput-removed connection 40))
+    (should (equal (car sent) '(40 destroy)))
+    (should-not (erwm--input-device-libinput
+                 (erwm--find-input-device connection 20)))
+    (should-not (erwm--libinput-device connection 40))))
 
 ;;; Screen sharing
 

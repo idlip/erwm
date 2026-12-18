@@ -297,6 +297,12 @@ its interface: erwm keeps window data in its own tables."
                  :documentation "Id of the river_input_manager_v1, or nil.")
   (input-devices (make-hash-table)
                  :documentation "The `erwm--input-device' of each, by id.")
+  (libinput-config nil
+                   :documentation "Id of the river_libinput_config_v1, or nil.")
+  (libinput-devices (make-hash-table)
+                    :documentation "The input device of each libinput id.")
+  (libinput-results (make-hash-table)
+                    :documentation "(NAME . PROPERTY) of each result id.")
   (wl-seats (make-hash-table)
             :documentation "The river seat of each wl_seat erwm bound, by id.")
   (cursors (make-hash-table)
@@ -745,6 +751,7 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (erwm--add-key-listeners connection)
           (erwm--add-pointer-listeners connection)
           (erwm--add-input-listeners connection)
+          (erwm--add-libinput-listeners connection)
           (erwm--add-layer-listeners connection)
           (erwm--add-head-listeners connection)
           (erwm--tag-frames connection (erwm--emacs-frames))
@@ -760,6 +767,8 @@ roundtrip lets river's unavailable event arrive before erwm returns."
                 (erwm--bind-offered connection 'wp-cursor-shape-manager-v1))
           (setf (erwm--connection-input-manager connection)
                 (erwm--bind-offered connection 'river-input-manager-v1))
+          (setf (erwm--connection-libinput-config connection)
+                (erwm--bind-offered connection 'river-libinput-config-v1))
           (erwm--roundtrip connection erwm--answer-seconds)
           (setq erwm--connection connection)
           (add-hook 'window-state-change-functions #'erwm--on-window-change)
@@ -2025,7 +2034,9 @@ when a monitor came or went meanwhile; the next done event retries."
   "An input device river announced, and what erwm knows of it."
   (id nil :documentation "Id of the river_input_device_v1 object.")
   (type nil :documentation "keyboard, pointer, touch or tablet.")
-  (name nil :documentation "The name river gave, or nil."))
+  (name nil :documentation "The name river gave, or nil.")
+  (libinput nil :documentation "Id of its river_libinput_device_v1, or nil.")
+  (facts nil :documentation "Plist of libinput facts, as :tap-current."))
 
 (defconst erwm--input-types [keyboard pointer touch tablet]
   "The device type of each river_input_device_v1.type number.")
@@ -2078,9 +2089,15 @@ river sends no event with them, so erwm keeps them here to go back to.")
   (erwm--destroy-object connection id))
 
 (defun erwm--input-device-kind (device)
-  "Return the key of DEVICE's type in `erwm-input-config'."
+  "Return the key of DEVICE's type in `erwm-input-config'.
+A pointer that can tap is a touchpad, as Mutter and EWM decide
+\(tap_finger_count > 0); any other pointer is a mouse."
   (if (eq (erwm--input-device-type device) 'pointer)
-      'mouse
+      (if (> (or (plist-get (erwm--input-device-facts device) :tap-support)
+                 0)
+             0)
+          'touchpad
+        'mouse)
     (erwm--input-device-type device)))
 
 (defun erwm--input-settings (device)
@@ -2104,7 +2121,9 @@ A setting that is left out goes back to river's default."
       ('pointer
        (erwm--send connection id 'set-scroll-factor
                    (erwm--input-number settings :scroll-factor
-                                       #'erwm--not-negative-p 1.0))))))
+                                       #'erwm--not-negative-p 1.0))))
+    (when (erwm--input-device-libinput device)
+      (erwm--configure-libinput connection device settings))))
 
 (defun erwm--not-negative-p (value)
   "Return non-nil when VALUE is a number not below 0."
@@ -2128,6 +2147,128 @@ erwm warns about a bad value and sends DEFAULT."
   (maphash (lambda (_id device)
              (erwm--configure-input-device connection device))
            (erwm--connection-input-devices connection)))
+
+;; libinput settings (river-libinput-config-v1.xml).  For each setting
+;; river sends what the device supports, its default and its current
+;; value, then done, and it sends current and done again after each
+;; change.  erwm wants the user's value, else the device's default,
+;; and sends a request only when that differs from the current value,
+;; so removing a setting from `erwm-input-config' resets it.  river
+;; links a libinput device to its input device only for a client that
+;; holds that input device (LibinputDevice.zig), so erwm binds input
+;; management first.  ropotamo sends raw libinput requests per device
+;; type; ashrwm turns tap, natural scroll and dwt on where supported.
+
+(defconst erwm--libinput-settings
+  '((:tap tap set-tap ((nil . 0) (t . 1)))
+    (:tap-button-map tap-button-map set-tap-button-map ((lrm . 0) (lmr . 1)))
+    (:drag drag set-drag ((nil . 0) (t . 1)))
+    (:natural-scroll natural-scroll set-natural-scroll ((nil . 0) (t . 1)))
+    (:left-handed left-handed set-left-handed ((nil . 0) (t . 1)))
+    (:middle-emulation middle-emulation set-middle-emulation
+                       ((nil . 0) (t . 1)))
+    (:dwt dwt set-dwt ((nil . 0) (t . 1)))
+    (:accel-profile accel-profile set-accel-profile ((flat . 1) (adaptive . 2)))
+    (:click-method click-method set-click-method
+                   ((none . 0) (button-areas . 1) (clickfinger . 2)))
+    (:scroll-method scroll-method set-scroll-method
+                    ((none . 0) (two-finger . 1) (edge . 2)
+                     (on-button-down . 4))))
+  "Each libinput setting erwm sends: (PROPERTY FACT REQUEST VALUES).
+PROPERTY is its key in `erwm-input-config', FACT names its default and
+current events, REQUEST sets it, and VALUES maps each value to its
+number in river-libinput-config-v1.xml.")
+
+(defun erwm--add-libinput-listeners (connection)
+  "Listen on CONNECTION to libinput devices and their facts."
+  (erwm--add-listener connection 'river-libinput-device-v1 'input-device
+                      #'erwm--on-libinput-input-device)
+  (erwm--add-listener connection 'river-libinput-device-v1 'done
+                      #'erwm--on-libinput-done)
+  (erwm--add-listener connection 'river-libinput-device-v1 'removed
+                      #'erwm--on-libinput-removed)
+  (seq-doseq (entry (plist-get (erwm--interface 'river-libinput-device-v1)
+                               :events))
+    (when (string-match-p (rx (or "-support" "-default" "-current") eos)
+                          (symbol-name (car entry)))
+      (let ((event (car entry))
+            (key (intern (concat ":" (symbol-name (car entry))))))
+        (erwm--add-listener connection 'river-libinput-device-v1 event
+                            (lambda (connection id value)
+                              (erwm--note-libinput-fact
+                               connection id key value))))))
+  (dolist (result '(success unsupported invalid))
+    (erwm--add-listener connection 'river-libinput-result-v1 result
+                        (lambda (connection id)
+                          (erwm--on-libinput-result connection id result)))))
+
+(defun erwm--libinput-device (connection id)
+  "Return the `erwm--input-device' of the libinput device ID on CONNECTION."
+  (gethash id (erwm--connection-libinput-devices connection)))
+
+(defun erwm--on-libinput-input-device (connection id input-device)
+  "Link the libinput device ID on CONNECTION to its INPUT-DEVICE."
+  (when-let* ((device (erwm--find-input-device connection input-device)))
+    (setf (erwm--input-device-libinput device) id)
+    (puthash id device (erwm--connection-libinput-devices connection))))
+
+(defun erwm--note-libinput-fact (connection id key value)
+  "Note VALUE under KEY for the libinput device ID on CONNECTION."
+  (when-let* ((device (erwm--libinput-device connection id)))
+    (setf (erwm--input-device-facts device)
+          (plist-put (erwm--input-device-facts device) key value))))
+
+(defun erwm--on-libinput-done (connection id)
+  "Set up the libinput device ID on CONNECTION, now its facts are in."
+  (when-let* ((device (erwm--libinput-device connection id)))
+    (erwm--configure-input-device connection device)))
+
+(defun erwm--on-libinput-removed (connection id)
+  "Forget the libinput device ID on CONNECTION and destroy it."
+  (when-let* ((device (erwm--libinput-device connection id)))
+    (setf (erwm--input-device-libinput device) nil))
+  (remhash id (erwm--connection-libinput-devices connection))
+  (erwm--destroy-object connection id))
+
+(defun erwm--configure-libinput (connection device settings)
+  "Send DEVICE on CONNECTION each libinput setting that should change.
+SETTINGS is its plist from `erwm-input-config'."
+  (let ((facts (erwm--input-device-facts device)))
+    (pcase-dolist (`(,property ,fact ,request ,values) erwm--libinput-settings)
+      (let ((current (plist-get facts (intern (format ":%s-current" fact))))
+            (wanted (erwm--libinput-wanted
+                     settings property values
+                     (plist-get facts (intern (format ":%s-default" fact))))))
+        (when (and current wanted (/= wanted current))
+          (puthash (erwm--send connection (erwm--input-device-libinput device)
+                               request wanted)
+                   (cons (erwm--input-device-name device) property)
+                   (erwm--connection-libinput-results connection)))))))
+
+(defun erwm--libinput-wanted (settings property values default)
+  "Return the number PROPERTY of SETTINGS should have, else DEFAULT.
+VALUES maps each allowed value to its number.  A value it lacks warns
+and keeps DEFAULT, because an unknown number is a fatal error for
+river (river_libinput_device_v1.error)."
+  (if (not (plist-member settings property))
+      default
+    (let ((value (plist-get settings property)))
+      (or (alist-get value values)
+          (progn (display-warning
+                  'erwm (format "erwm-input-config: %S is not valid for %s"
+                                value property))
+                 default)))))
+
+(defun erwm--on-libinput-result (connection id result)
+  "Report RESULT of the libinput request with result object ID.
+CONNECTION keeps which device and setting it was for.  river frees the
+object after this event, a destructor (delete_id follows)."
+  (pcase-let ((`(,name . ,property)
+               (gethash id (erwm--connection-libinput-results connection))))
+    (remhash id (erwm--connection-libinput-results connection))
+    (unless (eq result 'success)
+      (message "erwm: %s: %s is %s" name property
+               (if (eq result 'unsupported) "not supported" "not valid")))))
 
 ;;;; Clipboard
 
@@ -2979,28 +3120,58 @@ work.  EWM has an option of the same shape (ewm-output-config)."
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
 
-(defcustom erwm-input-config nil
+(defcustom erwm-input-config '((touchpad :tap t :natural-scroll t :dwt t))
   "Settings of input devices, as an alist of (DEVICE . PLIST).
-DEVICE is a kind, keyboard, mouse, touch or tablet, or the exact name
-river gives a device, such as \"TPPS/2 Elan TrackPoint\"; an entry for
-a name wins over the entry for its kind.  A setting left out keeps
-river's default.  PLIST may hold:
-  :repeat-rate   keys per second, 0 for no repeat (keyboards)
-  :repeat-delay  milliseconds before a held key repeats (keyboards)
-  :scroll-factor how far one scroll step goes, 1.0 by default
+DEVICE is a kind, keyboard, touchpad, mouse, touch or tablet, or the
+exact name river gives a device, such as \"TPPS/2 Elan TrackPoint\"; an
+entry for a name wins over the entry for its kind.  A setting left out
+keeps the device's default.  PLIST may hold:
+  :repeat-rate      keys per second, 0 for no repeat (keyboards)
+  :repeat-delay     milliseconds before a held key repeats (keyboards)
+  :scroll-factor    how far one scroll step goes, 1.0 by default
+  :tap              t to click by tapping (touchpads)
+  :tap-button-map   lrm or lmr: the buttons of 1, 2 and 3 finger taps
+  :drag             t to drag by tap and hold
+  :dwt              t to ignore the touchpad while typing
+  :natural-scroll   t to scroll the content, not the view
+  :left-handed      t to swap the buttons
+  :middle-emulation t to middle click with both buttons
+  :accel-profile    flat or adaptive
+  :click-method     none, button-areas or clickfinger
+  :scroll-method    none, two-finger, edge or on-button-down
+These are libinput's settings; river says which a device supports.
+The default turns on tap to click, natural scrolling and no taps
+while typing for touchpads, as GNOME does.
 To change one entry and keep the others, write for example
   (setf (alist-get \\='keyboard erwm-input-config) \\='(:repeat-rate 50))
 A change takes effect at once.  The keyboard layout comes from
 XKB_DEFAULT_LAYOUT and XKB_DEFAULT_OPTIONS where river starts, because
 river takes a keymap only as a file.  EWM has an option of the same
 shape (ewm-input-config)."
-  :type '(alist :key-type (choice (const keyboard) (const mouse)
-                                  (const touch) (const tablet)
+  :type '(alist :key-type (choice (const keyboard) (const touchpad)
+                                  (const mouse) (const touch) (const tablet)
                                   (string :tag "Device name"))
-                :value-type (plist :options
-                                   ((:repeat-rate natnum)
-                                    (:repeat-delay natnum)
-                                    (:scroll-factor number))))
+                :value-type
+                (plist :options
+                       ((:repeat-rate natnum)
+                        (:repeat-delay natnum)
+                        (:scroll-factor number)
+                        (:tap boolean)
+                        (:tap-button-map (choice (const lrm) (const lmr)))
+                        (:drag boolean)
+                        (:dwt boolean)
+                        (:natural-scroll boolean)
+                        (:left-handed boolean)
+                        (:middle-emulation boolean)
+                        (:accel-profile (choice (const flat)
+                                                (const adaptive)))
+                        (:click-method (choice (const none)
+                                               (const button-areas)
+                                               (const clickfinger)))
+                        (:scroll-method (choice (const none)
+                                                (const two-finger)
+                                                (const edge)
+                                                (const on-button-down))))))
   :set (lambda (symbol value)
          (set-default-toplevel-value symbol value)
          (when erwm--connection
