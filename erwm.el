@@ -288,7 +288,7 @@ its interface: erwm keeps window data in its own tables."
   (pointer-windows (make-hash-table)
                    :documentation "Id of the window under each seat's pointer.")
   (operation nil
-             :documentation "(SEAT FRAME BOX STATE) of a pointer operation.")
+             :documentation "(SEAT FRAME BOX STATE KIND) of a pointer drag.")
   (new-keys nil :documentation "Ids of key bindings not enabled yet.")
   (keyboard-held nil
                  :documentation "Non-nil while a global key's command runs.")
@@ -2431,22 +2431,26 @@ prefix argument."
       (erwm--send connection (erwm--connection-manager connection)
                   'manage-dirty))))
 
-;;;; Moving floats
+;;;; Moving and resizing floats
 
 ;; A float moves while the user drags it with a button of
-;; `erwm-floating-move-events', Super and the left button by default.
-;; river does the dragging: erwm binds the button on each seat
-;; (get_pointer_binding), starts a pointer operation on a press over a
-;; float (op_start_pointer), and moves the float's box by the total
-;; motion river reports (op_delta) until the button is up
-;; (river-window-management-v1.xml).  rau moves its floats the same
-;; way (rau--floating-on-move-start in rau-be.el), and EXWM's option
-;; is exwm-input-move-event.  Pointer bindings live in the key binding
-;; table, so they are enabled, turned off while locked and destroyed
-;; with their seat as keys are.  Uses: Global keys.
+;; `erwm-floating-move-events', Super and the left button by default,
+;; and grows or shrinks from its bottom right corner with a button of
+;; `erwm-floating-resize-events'.  river does the dragging: erwm binds
+;; the buttons on each seat (get_pointer_binding), starts a pointer
+;; operation on a press over a float (op_start_pointer), and changes
+;; the float's box by the total motion river reports (op_delta) until
+;; the button is up (river-window-management-v1.xml).  rau moves and
+;; resizes its floats the same way (rau--floating-on-move-start and
+;; rau--floating-on-resize-start in rau-be.el), and EXWM's options are
+;; exwm-input-move-event and exwm-input-resize-event.  Pointer
+;; bindings live in the key binding table, so they are enabled, turned
+;; off while locked and destroyed with their seat as keys are.
+;; Uses: Global keys.
 
 ;; Defined in the Commands section, with the user's options.
 (defvar erwm-floating-move-events)
+(defvar erwm-floating-resize-events)
 
 (defconst erwm--buttons '((mouse-1 . #x110) (mouse-2 . #x112)
                           (mouse-3 . #x111))
@@ -2478,14 +2482,15 @@ has no such button or modifier.  `event-modifiers' comes first, as in
     (and button mask (cons button mask))))
 
 (defun erwm--bind-pointer (connection seat)
-  "Ask river on CONNECTION to bind each move button on SEAT.
+  "Ask river on CONNECTION to bind each move and resize button on SEAT.
 A button that river cannot bind gives a warning."
-  (dolist (event erwm-floating-move-events)
+  (dolist (event (append erwm-floating-move-events
+                         erwm-floating-resize-events))
     (let ((button (erwm--river-button event)))
       (if (not button)
           (display-warning
-           'erwm (format "%s cannot move floats: river has no such button"
-                         event))
+           'erwm (format "%s cannot move or resize floats: river has no \
+such button" event))
         (let ((id (erwm--send connection seat 'get-pointer-binding
                               (car button) (cdr button))))
           (puthash id (cons seat event) (erwm--connection-keys connection))
@@ -2509,29 +2514,46 @@ WINDOW is a frame's own river window or an app shown in a frame."
          frame)))
 
 (defun erwm--on-pointer-pressed (connection id)
-  "Begin to move the float under the pointer of binding ID on CONNECTION.
+  "Begin to move or resize the float under the pointer of binding ID.
+ID is on CONNECTION; its event says which (`erwm-floating-resize-events').
 A press over a tile does nothing.  The operation starts in the manage
 sequence that follows (`erwm--manage-operation'), because
 op_start_pointer is window management state."
-  (let* ((seat (car (gethash id (erwm--connection-keys connection))))
-         (window (erwm--find-window
-                  connection
-                  (gethash seat (erwm--connection-pointer-windows connection))))
-         (frame (and window (erwm--window-float window))))
+  (pcase-let* ((`(,seat . ,event) (gethash id (erwm--connection-keys
+                                               connection)))
+               (window (erwm--find-window
+                        connection
+                        (gethash seat (erwm--connection-pointer-windows
+                                       connection))))
+               (frame (and window (erwm--window-float window))))
     (when (and frame (not (erwm--connection-operation connection)))
       (setf (erwm--connection-operation connection)
-            (list seat frame (frame-parameter frame 'erwm-floating) 'start)))))
+            (list seat frame (frame-parameter frame 'erwm-floating) 'start
+                  (if (memq event erwm-floating-resize-events)
+                      'resize
+                    'move))))))
+
+(defun erwm--dragged-box (box kind dx dy)
+  "Return BOX moved by DX and DY, or resized when KIND is resize.
+A resize moves the bottom right corner.  A size stays at least 1:
+river refuses a negative one, and 0 lets the app pick its own
+\(propose_dimensions)."
+  (pcase-let ((`(,x ,y ,width ,height) box))
+    (if (eq kind 'resize)
+        (list x y (max 1 (+ width dx)) (max 1 (+ height dy)))
+      (list (+ x dx) (+ y dy) width height))))
 
 (defun erwm--on-op-delta (connection seat dx dy)
-  "Move the float of SEAT's pointer operation on CONNECTION by DX and DY.
-They are the motion since the operation started, so the box moves
-from where it was then.  The manage sequence that follows places the
-frame (`erwm--place-floating-frame'), and its app follows."
+  "Drag the float of SEAT's pointer operation on CONNECTION by DX and DY.
+They are the motion since the operation started, so the box changes
+from what it was then (`erwm--dragged-box').  The manage sequence
+that follows places the frame (`erwm--place-floating-frame'), and its
+app follows."
   (pcase (erwm--connection-operation connection)
-    (`(,(pred (eq seat)) ,frame (,x ,y ,width ,height) ,_)
+    (`(,(pred (eq seat)) ,frame ,box ,_ ,kind)
      (when (frame-live-p frame)
        (set-frame-parameter frame 'erwm-floating
-                            (list (+ x dx) (+ y dy) width height))))))
+                            (erwm--dragged-box box kind dx dy))))))
 
 (defun erwm--on-op-release (connection seat)
   "End SEAT's pointer operation on CONNECTION once its buttons are up.
@@ -2543,10 +2565,10 @@ river sends motion until erwm ends the operation in a manage sequence
 (defun erwm--manage-operation (connection)
   "Start or end the pointer operation on CONNECTION, as the pointer asked."
   (pcase (erwm--connection-operation connection)
-    (`(,seat ,_ ,_ start)
+    (`(,seat ,_ ,_ start ,_)
      (erwm--send connection seat 'op-start-pointer)
      (setf (nth 3 (erwm--connection-operation connection)) 'running))
-    (`(,seat ,_ ,_ end)
+    (`(,seat ,_ ,_ end ,_)
      (erwm--send connection seat 'op-end)
      (setf (erwm--connection-operation connection) nil))))
 
@@ -2583,6 +2605,17 @@ M-s-down-mouse-1 for Alt, Super and the left button.  river takes such
 a press everywhere, so neither Emacs nor the app under the pointer
 sees it.  EXWM has the same kind of option (exwm-input-move-event).
 A change takes effect at the next start of `erwm-mode'."
+  :type '(repeat symbol)
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-floating-resize-events '(s-down-mouse-3 M-s-down-mouse-1)
+  "Mouse buttons that resize a floating app while held down.
+The drag moves the float's bottom right corner.  The defaults are
+Super with the right button, and Super and Alt with the left button
+for a touchpad.  The events are as in `erwm-floating-move-events'.
+EXWM has the same kind of option (exwm-input-resize-event).  A change
+takes effect at the next start of `erwm-mode'."
   :type '(repeat symbol)
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
