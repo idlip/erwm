@@ -9,11 +9,16 @@
 (require 'ert)
 (require 'erwm)
 (require 'erwm-protocol)
+;; Loaded before any test stubs its functions: a first load inside a
+;; stub would put the real ones back and reach the owner's bus.
+(require 'dbus)
 
 ;; Tests run inside the owner's session: the clipboard helpers would
 ;; talk to its real compositor, so the sync is off for every test, and
-;; clipboard tests stub the helpers.
-(setq erwm-clipboard nil)
+;; clipboard tests stub the helpers.  The environment export would
+;; point the owner's D-Bus services at a test socket, so it is off too.
+(setq erwm-clipboard nil
+      erwm-session-setup nil)
 
 (defconst erwm-test--source
   (expand-file-name "../erwm.el"
@@ -484,13 +489,43 @@ The next event still reaches its listener."
 
 ;;; Window management
 
+(defmacro erwm-test--with-stub-bus (calls systemd &rest body)
+  "Run BODY with D-Bus stubbed, pushing each call that changes state onto
+CALLS.  SYSTEMD nil means no systemd --user on the bus; else it is the
+ActiveState of graphical-session.target, such as \"inactive\".  dbus is
+loaded already (top of this file), so erwm's require cannot put the
+real functions back."
+  (declare (indent 2))
+  `(cl-letf (((symbol-function 'dbus-setenv)
+              (lambda (bus name value) (push (list bus name value) ,calls)))
+             ((symbol-function 'dbus-list-known-names)
+              (lambda (_bus) (and ,systemd '("org.freedesktop.systemd1"))))
+             ((symbol-function 'dbus-call-method)
+              (lambda (&rest args)
+                (if (equal (nth 4 args) "LoadUnit")
+                    (concat "/unit/" (nth 5 args))
+                  (push args ,calls))))
+             ((symbol-function 'dbus-get-property)
+              (lambda (_bus _service path _interface property)
+                (and (equal path "/unit/graphical-session.target")
+                     (equal property "ActiveState")
+                     ,systemd))))
+     ,@body))
+
 (ert-deftest erwm-test-start-and-stop ()
-  "Start binds the window manager; stop sends stop, then destroy."
+  "Start binds the window manager and exports the environment; stop
+sends stop, then destroy."
   (erwm-test--with-fake-server
    (erwm-test--fake-river)
    (lambda (socket compositor)
-     (let* ((connection (erwm--start socket))
+     (let* ((calls nil)
+            (connection (let ((erwm-session-setup t)
+                              (process-environment
+                               (list "XDG_CURRENT_DESKTOP=erwm")))
+                          (erwm-test--with-stub-bus calls "inactive"
+                            (erwm--start socket))))
             (manager (erwm--connection-manager connection)))
+       (should (member (list :session "WAYLAND_DISPLAY" socket) calls))
        (should (eq (erwm--object-interface connection manager)
                    'river-window-manager-v1))
        (should (eq erwm--connection connection))
@@ -1995,6 +2030,68 @@ functions; stopping gives them back.  Without the tools, or with
     (erwm--stop-clipboard)
     (should (eq interprogram-cut-function #'gui-select-text))
     (should (eq interprogram-paste-function #'gui-selection-value))))
+
+;;; Session setup
+
+(ert-deftest erwm-test-export-environment ()
+  "erwm gives the session bus and systemd its display and desktop name.
+A desktop name the user set is kept; without systemd only the bus is
+told; with `erwm-session-setup' nil nothing happens."
+  (let ((connection (erwm--connection-create :display "wayland-river"))
+        (calls nil))
+    (let ((process-environment (list "XDG_CURRENT_DESKTOP")))
+      (erwm-test--with-stub-bus calls "inactive"
+        (erwm--set-up-session connection))
+      (should-not calls)
+      (should-not (getenv "XDG_CURRENT_DESKTOP"))
+      (erwm-test--with-stub-bus calls "inactive"
+        (let ((erwm-session-setup t))
+          (erwm--set-up-session connection)))
+      (should (equal (getenv "XDG_CURRENT_DESKTOP") "erwm:river:wlroots")))
+    (should (equal (reverse calls)
+                   '((:session "WAYLAND_DISPLAY" "wayland-river")
+                     (:session "XDG_CURRENT_DESKTOP" "erwm:river:wlroots")
+                     (:session "org.freedesktop.systemd1"
+                               "/org/freedesktop/systemd1"
+                               "org.freedesktop.systemd1.Manager"
+                               "SetEnvironment"
+                               (:array "WAYLAND_DISPLAY=wayland-river"
+                                       "XDG_CURRENT_DESKTOP=erwm:river:wlroots")))))
+    (setq calls nil)
+    (let ((process-environment (list "XDG_CURRENT_DESKTOP=sway")))
+      (erwm-test--with-stub-bus calls nil
+        (let ((erwm-session-setup t))
+          (erwm--set-up-session connection))))
+    (should (equal (reverse calls)
+                   '((:session "WAYLAND_DISPLAY" "wayland-river")
+                     (:session "XDG_CURRENT_DESKTOP" "sway"))))))
+
+(ert-deftest erwm-test-session-of-another-desktop ()
+  "With a graphical session active already, erwm changes nothing.
+That session belongs to another desktop, as around a nested river."
+  (let ((connection (erwm--connection-create :display "wayland-river"))
+        (process-environment (list "XDG_CURRENT_DESKTOP"))
+        (calls nil))
+    (erwm-test--with-stub-bus calls "active"
+      (let ((erwm-session-setup t)
+            (inhibit-message t))
+        (erwm--set-up-session connection)))
+    (should-not calls)
+    (should-not (getenv "XDG_CURRENT_DESKTOP"))))
+
+(ert-deftest erwm-test-export-environment-warns ()
+  "A D-Bus failure warns, and erwm starts anyway."
+  (let ((connection (erwm--connection-create :display "wayland-river"))
+        (process-environment (list "XDG_CURRENT_DESKTOP=erwm"))
+        (warnings nil))
+    (cl-letf (((symbol-function 'dbus-list-known-names)
+               (lambda (&rest _) (signal 'dbus-error '("No session bus"))))
+              ((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings))))
+      (let ((erwm-session-setup t))
+        (erwm--set-up-session connection)))
+    (should (equal warnings '("Portals and other D-Bus services may not \
+find erwm: No session bus")))))
 
 ;;; Fullscreen
 

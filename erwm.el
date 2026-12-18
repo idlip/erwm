@@ -723,6 +723,7 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (add-hook 'window-state-change-functions #'erwm--on-window-change)
           (add-hook 'post-command-hook #'erwm--release-keyboard)
           (erwm--start-clipboard connection)
+          (erwm--set-up-session connection)
           connection)
       (error (erwm--disconnect connection)
              (signal (car error) (cdr error))))))
@@ -2063,6 +2064,101 @@ this Emacs alone could set the clipboard only with focus
                          (when (process-live-p process)
                            (delete-process process))))))
 
+;;;; Session setup
+
+;; D-Bus services, such as the screen sharing portal, start with the
+;; environment of the session bus and of systemd --user, not with
+;; Emacs's.  river sets only WAYLAND_DISPLAY, and DISPLAY with
+;; Xwayland, for the program it starts (main.zig).  So erwm names the
+;; desktop and gives both its display, as gliver does in code and as
+;; rau and ashrwm ask the user to do in river's init.  Without this,
+;; xdg-desktop-portal picks no screen sharing backend.  erwm leaves a
+;; graphical session that runs already alone, as niri-session refuses
+;; to start a second niri: such a session belongs to another desktop,
+;; for example the one around a nested river.
+
+;; Defined in the Commands section, with the user's options.
+(defvar erwm-session-setup)
+
+(declare-function dbus-setenv "dbus" (bus variable value))
+(declare-function dbus-list-known-names "dbus" (bus))
+(declare-function dbus-call-method "dbus"
+                  (bus service path interface method &rest args))
+(declare-function dbus-get-property "dbus"
+                  (bus service path interface property))
+
+(defconst erwm--desktop-names "erwm:river:wlroots"
+  "XDG_CURRENT_DESKTOP for an erwm session.
+xdg-desktop-portal tries each name in turn to pick its backends, from
+erwm-portals.conf on (portals.conf(5)).  xdg-desktop-portal-wlr serves
+river and wlroots (the UseIn line of its wlr.portal file).")
+
+(defun erwm--set-up-session (connection)
+  "Set up the desktop session for CONNECTION, unless another desktop has it.
+Nothing happens when `erwm-session-setup' is nil.  A failure warns,
+and erwm runs on without it."
+  (when erwm-session-setup
+    (condition-case error
+        (progn
+          ;; dbus.el loads without D-Bus support too, and defines
+          ;; dbus-error then.
+          (require 'dbus)
+          (unless (featurep 'dbusbind)
+            (signal 'dbus-error '("This Emacs has no D-Bus support")))
+          (if (erwm--graphical-session-p)
+              (message "erwm: Another desktop runs this session; erwm \
+leaves it alone")
+            (erwm--export-environment connection)))
+      (dbus-error
+       (display-warning
+        'erwm (format "Portals and other D-Bus services may not find \
+erwm: %s" (cadr error)))))))
+
+(defun erwm--systemd-p ()
+  "Return non-nil when systemd --user is on the session bus."
+  (member "org.freedesktop.systemd1" (dbus-list-known-names :session)))
+
+(defun erwm--systemd-call (method &rest arguments)
+  "Call METHOD of systemd --user with ARGUMENTS and return its answer."
+  (apply #'dbus-call-method :session "org.freedesktop.systemd1"
+         "/org/freedesktop/systemd1" "org.freedesktop.systemd1.Manager"
+         method arguments))
+
+(defun erwm--graphical-session-p ()
+  "Return non-nil when systemd --user has a graphical session active.
+graphical-session.target is active while any graphical session runs
+\(systemd.special(7)).  LoadUnit gives its object even when it is not
+loaded, unlike GetUnit (org.freedesktop.systemd1(5))."
+  (and (erwm--systemd-p)
+       (equal (dbus-get-property
+               :session "org.freedesktop.systemd1"
+               (erwm--systemd-call "LoadUnit" "graphical-session.target")
+               "org.freedesktop.systemd1.Unit" "ActiveState")
+              "active")))
+
+(defun erwm--session-variables (connection)
+  "Return the (NAME . VALUE) pairs D-Bus services need for CONNECTION."
+  `(("WAYLAND_DISPLAY" . ,(erwm--connection-display connection))
+    ("XDG_CURRENT_DESKTOP" . ,(getenv "XDG_CURRENT_DESKTOP"))))
+
+(defun erwm--export-environment (connection)
+  "Give D-Bus services the display and desktop of CONNECTION.
+XDG_CURRENT_DESKTOP keeps a value the user or the display manager set.
+`dbus-setenv' updates the session bus, and systemd --user, when it
+runs, gets the same through SetEnvironment, as
+dbus-update-activation-environment --systemd does (its man page)."
+  (unless (getenv "XDG_CURRENT_DESKTOP")
+    (setenv "XDG_CURRENT_DESKTOP" erwm--desktop-names))
+  (let ((variables (erwm--session-variables connection)))
+    (pcase-dolist (`(,name . ,value) variables)
+      (dbus-setenv :session name value))
+    (when (erwm--systemd-p)
+      (erwm--systemd-call "SetEnvironment"
+                          (cons :array
+                                (mapcar (pcase-lambda (`(,name . ,value))
+                                          (concat name "=" value))
+                                        variables))))))
+
 ;;;; Global keys
 
 ;; The keys of `erwm-mode-map' and `erwm-emacs-keys' reach Emacs even
@@ -2389,6 +2485,20 @@ image, use `yank-media', which reads the live clipboard.
 It needs wl-paste and wl-copy, best from wl-clipboard-rs.  Set it to
 nil when another tool syncs them.  A change takes effect at the next
 start of `erwm-mode'."
+  :type 'boolean
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-session-setup t
+  "Non-nil makes erwm set up the desktop session at start.
+erwm then gives D-Bus and systemd --user its display and desktop name,
+so portals, such as the one for screen sharing, and other services
+they start talk to erwm's river.  erwm sets XDG_CURRENT_DESKTOP to
+\"erwm:river:wlroots\" unless it is set.  When a graphical session runs
+already, erwm leaves it alone: it belongs to another desktop, as when
+erwm runs in a nested river.  Set this to nil when your login sets up
+the session itself.  A change takes effect at the next start of
+`erwm-mode'."
   :type 'boolean
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
