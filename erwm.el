@@ -1406,7 +1406,9 @@ it again needs no resize."
                                          (erwm--shown-frame-window
                                           connection
                                           (window-frame emacs-window)))))
-                 (cond ((not frame-window)
+                 (cond ((or (not frame-window)
+                            (erwm--covers-emacs-p connection window
+                                                  emacs-window))
                         (erwm--hide-app connection window))
                        ((or (erwm--window-fullscreen window)
                             (frame-parameter (window-frame emacs-window)
@@ -1421,6 +1423,18 @@ it again needs no resize."
                                         (erwm--app-box emacs-window
                                                        frame-window)))))))
            (erwm--connection-windows connection)))
+
+(defun erwm--covers-emacs-p (connection window emacs-window)
+  "Return non-nil when the app WINDOW would cover Emacs that needs the keys.
+That is a fullscreen app in the selected frame while Emacs has the
+keyboard on CONNECTION, for example for a command name read in the
+minibuffer or a consult preview.
+erwm hides it then, as D6 asks, and river keeps it fullscreen, so it
+comes back with no resize."
+  (and (or (erwm--window-fullscreen window)
+           (frame-parameter (window-frame emacs-window) 'erwm-zoom))
+       (eq (window-frame emacs-window) (selected-frame))
+       (erwm--emacs-has-keyboard-p connection)))
 
 (defun erwm--show-fullscreen (connection window output)
   "Show WINDOW on CONNECTION fullscreen on OUTPUT.
@@ -1560,12 +1574,18 @@ state (river_seat_v1.focus_window)."
                                  (window-buffer (selected-window)))))
     (if (and app
              (erwm--window-box app)
-             (not (erwm--connection-keyboard-held connection))
-             (not (active-minibuffer-window))
+             (not (erwm--emacs-has-keyboard-p connection))
              (eq (get-buffer-window (erwm--window-buffer app) 'visible)
                  (selected-window)))
         app
       (erwm--frame-window connection (selected-frame)))))
+
+(defun erwm--emacs-has-keyboard-p (connection)
+  "Return non-nil while Emacs itself needs the keys on CONNECTION.
+That is while a global key's command runs (`erwm--on-key-pressed')
+or the minibuffer is active."
+  (or (erwm--connection-keyboard-held connection)
+      (active-minibuffer-window)))
 
 (defun erwm--on-window-interaction (connection _seat id)
   "Select the Emacs window that shows the app ID the user clicked.
@@ -1767,10 +1787,21 @@ prefix argument."
               ((not (or unread-command-events prefix-arg
                         (> (recursion-depth) 0)))))
     (setf (erwm--connection-keyboard-held connection) nil)
-    (unless (eq (erwm--focus-target connection)
-                (erwm--connection-focused connection))
+    (unless (and (eq (erwm--focus-target connection)
+                     (erwm--connection-focused connection))
+                 (not (erwm--fullscreen-hidden-p connection)))
       (erwm--send connection (erwm--connection-manager connection)
                   'manage-dirty))))
+
+(defun erwm--fullscreen-hidden-p (connection)
+  "Return non-nil when a fullscreen app on CONNECTION waits to show again.
+erwm hides such an app while Emacs has the keyboard
+\(`erwm--manage-placement'), so the next manage sequence must show it."
+  (cl-loop for window being the hash-values
+           of (erwm--connection-windows connection)
+           thereis (and (erwm--window-fullscreen-output window)
+                        (not (erwm--window-box window))
+                        (erwm--app-emacs-window window))))
 
 ;;;; Commands
 
