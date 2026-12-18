@@ -1839,6 +1839,56 @@ once; a cancelled configuration is tried again at the next done."
                (should (= 2 (length (erwm-test--output-configurations
                                      compositor connection))))))))))))
 
+(ert-deftest erwm-test-output-set-scale ()
+  "The command sets a monitor's scale now, through one configuration.
+It refuses without erwm, for a monitor that is off or unknown, for a
+scale of 0, and while a change still waits for river."
+  (let ((erwm--connection nil))
+    (should (equal (cadr (should-error (erwm-output-set-scale "eDP-1" 2)
+                                       :type 'user-error))
+                   "erwm: Not running")))
+  (let ((erwm-output-config nil)
+        (erwm-output-guess-scale t))
+    (erwm-test--with-fake-compositor
+     (lambda (connection compositor)
+       (erwm-test--manager connection)
+       (erwm-test--announce-heads compositor connection 7)
+       (erwm-test--wait (lambda ()
+                          (erwm-test--output-configurations compositor
+                                                            connection)))
+       (let ((erwm--connection connection))
+         (should (equal (cadr (should-error (erwm-output-set-scale "eDP-1" 2)
+                                            :type 'user-error))
+                        "erwm: A monitor change still waits for river"))
+         (erwm-test--send-event compositor
+                                (car (car (erwm-test--output-configurations
+                                           compositor connection)))
+                                'zwlr-output-configuration-v1 'succeeded)
+         (erwm-test--wait (lambda ()
+                            (not (erwm--connection-output-change connection))))
+         (dolist (bad '(("HDMI-A-1" 2) ("DP-9" 2) ("eDP-1" 0)))
+           (should-error (apply #'erwm-output-set-scale bad)
+                         :type 'user-error))
+         (erwm-output-set-scale "eDP-1" 2)
+         (erwm-test--wait (lambda ()
+                            (= 2 (length (erwm-test--output-configurations
+                                          compositor connection)))))
+         (let* ((configuration (car (nth 1 (erwm-test--output-configurations
+                                             compositor connection))))
+                (head-configuration
+                 (car (car (erwm-test--request-arguments
+                            compositor configuration
+                            'zwlr-output-configuration-v1 'enable-head)))))
+           (erwm-test--wait (lambda ()
+                              (erwm-test--request-arguments
+                               compositor head-configuration
+                               'zwlr-output-configuration-head-v1
+                               'set-scale)))
+           (should (equal (erwm-test--request-arguments
+                           compositor head-configuration
+                           'zwlr-output-configuration-head-v1 'set-scale)
+                          '((2.0))))))))))
+
 ;;; Fullscreen
 
 (ert-deftest erwm-test-fullscreen-is-buffer-state ()

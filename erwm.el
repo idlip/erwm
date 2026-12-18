@@ -2209,6 +2209,38 @@ foreground of `window-divider'."
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
 
+;;;###autoload
+(defun erwm-output-set-scale (output scale)
+  "Set the scale of the monitor OUTPUT to SCALE now.
+OUTPUT is a connector name, such as \"eDP-1\"; interactively, erwm
+offers the monitors that are on, and the current scale as default.
+river may round SCALE.  For a scale at every start, use
+`erwm-output-config'.  wlr-randr does the same from a shell."
+  (interactive
+   (let* ((heads (erwm--enabled-heads))
+          (head (or (cdr (assoc (completing-read "Monitor: " heads nil t)
+                                heads))
+                    (user-error "erwm: No such monitor"))))
+     (list (erwm--head-name head)
+           (read-number "Scale: " (erwm--head-scale head)))))
+  (let ((head (or (cdr (assoc output (erwm--enabled-heads)))
+                  (user-error "erwm: No monitor %s is on" output))))
+    (unless (> scale 0)
+      (user-error "erwm: Scale must be above 0"))
+    (when (erwm--connection-output-change erwm--connection)
+      (user-error "erwm: A monitor change still waits for river"))
+    (erwm--apply-scales erwm--connection (list (cons head scale)))))
+
+(defun erwm--enabled-heads ()
+  "Return (NAME . HEAD) for each monitor that is on.
+Signal a user error when erwm does not run."
+  (unless erwm--connection
+    (user-error "erwm: Not running"))
+  (cl-loop for head being the hash-values
+           of (erwm--connection-heads erwm--connection)
+           when (erwm--head-enabled head)
+           collect (cons (erwm--head-name head) head)))
+
 (defcustom erwm-output-config nil
   "Settings of each monitor, as an alist of (OUTPUT . PLIST).
 OUTPUT is the connector name, such as \"eDP-1\", or \"MAKE MODEL
