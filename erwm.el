@@ -776,6 +776,7 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (erwm--start-clipboard connection)
           (erwm--set-up-session connection)
           (erwm--start-file-chooser)
+          (erwm--start-server)
           connection)
       (error (erwm--disconnect connection)
              (signal (car error) (cdr error))))))
@@ -1113,6 +1114,7 @@ inside `erwm--disconnect': `delete-process' runs the sentinel at once
     (remove-hook 'post-command-hook #'erwm--release-keyboard)
     (erwm--stop-clipboard)
     (erwm--stop-file-chooser)
+    (erwm--stop-server)
     (setq erwm--connection nil)
     (when erwm-mode
       (erwm-mode -1)))
@@ -2620,6 +2622,46 @@ tries slurp, wmenu, wofi, rofi, bemenu, mew and fuzzel
       (completing-read "Share: " lines nil t nil nil (car lines)) 'utf-8)
      t)))
 
+;; The chooser needs the Emacs server; EWM runs Emacs as a daemon
+;; (emacs --fg-daemon in its nix/service.nix), erwm starts the server.
+
+;; Defined in the Commands section, with the user's options.
+(defvar erwm-server)
+(defvar server-process)
+(declare-function server-running-p "server" (&optional name))
+(declare-function server-start "server" (&optional leave-dead inhibit-prompt))
+
+(defvar erwm--server-started nil
+  "Non-nil when erwm started the Emacs server, so it stops it again.")
+
+(defun erwm--erwm-desktop-p ()
+  "Return non-nil when this Emacs runs in an erwm desktop.
+XDG_CURRENT_DESKTOP names erwm then (`erwm--set-up-session' sets it).
+Inside another desktop, as in a nested river, erwm leaves the services
+of that desktop alone."
+  (member "erwm" (split-string (or (getenv "XDG_CURRENT_DESKTOP") "") ":")))
+
+(defun erwm--start-server ()
+  "Start the Emacs server, when `erwm-server' says so.
+A server this Emacs runs already is kept.  When another Emacs answers
+on the server's name, erwm warns: emacsclient, and so the screen share
+chooser, would reach that Emacs."
+  (when (and erwm-server (erwm--erwm-desktop-p))
+    (require 'server)
+    (cond ((process-live-p server-process))
+          ((eq (server-running-p) t)
+           (display-warning
+            'erwm "Another Emacs runs the server; emacsclient and the \
+screen share chooser reach that Emacs"))
+          (t (server-start)
+             (setq erwm--server-started t)))))
+
+(defun erwm--stop-server ()
+  "Stop the Emacs server, if erwm started it."
+  (when erwm--server-started
+    (server-start t)
+    (setq erwm--server-started nil)))
+
 ;;;; File chooser
 
 ;; Apps ask xdg-desktop-portal for an open or save dialog; with the
@@ -2656,10 +2698,7 @@ A Close from the portal aborts that prompt (`erwm--file-chooser-close').")
 Only in an erwm desktop (XDG_CURRENT_DESKTOP names erwm, as session
 setup makes it): elsewhere, as in a nested river, the D-Bus name would
 be taken on the other desktop's bus.  A failure warns."
-  (when (and erwm-file-chooser
-             (member "erwm" (split-string (or (getenv "XDG_CURRENT_DESKTOP")
-                                              "")
-                                          ":")))
+  (when (and erwm-file-chooser (erwm--erwm-desktop-p))
     (condition-case error
         (progn
           (require 'dbus)
@@ -3485,6 +3524,18 @@ its forks, as niri's default configuration does.  A
 `display-buffer-alist' rule still decides first.  A change applies to
 apps that open later."
   :type '(repeat (plist :options ((:app-id string) (:title string))))
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-server t
+  "Non-nil starts the Emacs server when `erwm-mode' starts.
+The screen share chooser reaches Emacs through emacsclient, and so
+can any program in the session, as with EDITOR=emacsclient; EWM runs
+Emacs as a daemon for the same reason.  erwm starts it only in an erwm
+desktop, keeps a server this Emacs runs already, and stops at the end
+only a server it started.  A change takes effect at the next start of
+`erwm-mode'."
+  :type 'boolean
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
 

@@ -17,10 +17,12 @@
 ;; talk to its real compositor, so the sync is off for every test, and
 ;; clipboard tests stub the helpers.  The environment export would
 ;; point the owner's D-Bus services at a test socket, so it is off too,
-;; and so is the file chooser, which would own a name on that bus.
+;; and so is the file chooser, which would own a name on that bus, and
+;; the server, whose socket would clash with the owner's Emacs.
 (setq erwm-clipboard nil
       erwm-session-setup nil
-      erwm-file-chooser nil)
+      erwm-file-chooser nil
+      erwm-server nil)
 
 (defconst erwm-test--source
   (expand-file-name "../erwm.el"
@@ -539,12 +541,14 @@ sends stop, then destroy."
                                (list "XDG_CURRENT_DESKTOP=erwm")))
                           (cl-letf (((symbol-function
                                       'erwm--start-file-chooser)
-                                     (lambda () (setq chooser t))))
+                                     (lambda () (push 'chooser chooser)))
+                                    ((symbol-function 'erwm--start-server)
+                                     (lambda () (push 'server chooser))))
                             (erwm-test--with-stub-bus calls t
                               (erwm--start socket)))))
             (manager (erwm--connection-manager connection)))
        (should (member (list :session "WAYLAND_DISPLAY" socket) calls))
-       (should chooser)
+       (should (equal chooser '(server chooser)))
        (should (gethash '(river-seat-v1 . op-delta)
                         (erwm--connection-listeners connection)))
        (should (erwm--connection-cursor-manager connection))
@@ -2560,16 +2564,62 @@ name taken by another program gives a warning and no methods."
 another program owns the name")))))))
 
 (ert-deftest erwm-test-end-session-stops-file-chooser ()
-  "The file chooser gives up its name when the session ends."
+  "The file chooser gives up its name and the server stops when the
+session ends."
   (let* ((connection (erwm--connection-create))
          (erwm--connection connection)
          (stopped nil))
     (cl-letf (((symbol-function 'erwm--stop-file-chooser)
-               (lambda () (setq stopped t)))
+               (lambda () (push 'chooser stopped)))
+              ((symbol-function 'erwm--stop-server)
+               (lambda () (push 'server stopped)))
               ((symbol-function 'erwm--stop-clipboard) #'ignore))
       (erwm--end-session connection))
-    (should stopped)
+    (should (equal (sort stopped #'string<) '(chooser server)))
     (should-not erwm--connection)))
+
+(ert-deftest erwm-test-server ()
+  "erwm starts the server only in an erwm desktop and only when no
+server runs; another Emacs's server gives a warning; erwm stops only
+a server it started."
+  (require 'server)
+  (let ((started nil)
+        (warnings nil)
+        (running nil)
+        (erwm--server-started nil))
+    (cl-letf (((symbol-function 'server-start)
+               (lambda (&optional leave-dead &rest _)
+                 (push (if leave-dead 'stop 'start) started)))
+              ((symbol-function 'server-running-p) (lambda (&rest _) running))
+              ((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings))))
+      (let ((server-process nil))
+        (let ((erwm-server t)
+              (process-environment (list "XDG_CURRENT_DESKTOP=ewm")))
+          (erwm--start-server))
+        (let ((erwm-server nil)
+              (process-environment (list "XDG_CURRENT_DESKTOP=erwm")))
+          (erwm--start-server))
+        (erwm--stop-server)
+        (should-not started)
+        (let ((erwm-server t)
+              (process-environment (list "XDG_CURRENT_DESKTOP=erwm")))
+          ;; This Emacs serves already (as from the user's init): kept.
+          (cl-letf (((symbol-function 'process-live-p) (lambda (_) t)))
+            (erwm--start-server))
+          (should-not started)
+          (should-not warnings)
+          (setq running t)
+          (erwm--start-server)
+          (should (= (length warnings) 1))
+          (should-not started)
+          (setq running nil)
+          (erwm--start-server)
+          (should (equal started '(start)))
+          (erwm--stop-server)
+          (should (equal started '(stop start)))
+          (erwm--stop-server)
+          (should (equal started '(stop start))))))))
 
 ;;; Moving floats
 
