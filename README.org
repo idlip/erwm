@@ -65,6 +65,67 @@ The keyboard layout comes from =XKB_DEFAULT_LAYOUT=, =XKB_DEFAULT_VARIANT= and =
 
 =erwm-mode= is a global minor mode. On, it connects to river and becomes its window manager; off, it stops. It turns itself off with a message when river refuses (another window manager runs) or when the connection is lost. Outside river it cannot start, so it does not belong in the plain init path. =erwm-mode-hook= runs when the mode starts and stops, a place to start background programs.
 
+* Example configuration
+
+An init file with =use-package=; every option is described below:
+
+#+begin_src emacs-lisp
+(use-package erwm
+  :load-path "~/src/erwm"             ; the clone
+  :demand t                           ; river's init file runs (erwm-mode 1)
+  :custom
+  (erwm-output-config '(("eDP-1" :scale 1.25)))
+  (erwm-input-config
+   '((touchpad :tap t :natural-scroll t :dwt t :accel-speed 0.3)
+     (keyboard :repeat-delay 300 :repeat-rate 40)))
+  :bind (:map erwm-mode-map
+              ("s-f" . erwm-fullscreen-toggle)
+              ("S-s-SPC" . erwm-floating-toggle)))
+#+end_src
+
+A NixOS module with everything from the section System setup, screen sharing and the file chooser (=myEmacs= is the Emacs package that runs erwm):
+
+#+begin_src nix
+{ pkgs, ... }:
+let
+  myEmacs = pkgs.emacs-pgtk;
+in {
+  environment.systemPackages = [ pkgs.river pkgs.wl-clipboard-rs myEmacs ];
+  services.displayManager.sessionPackages = [ pkgs.river ];  # "River" at login
+  services.pipewire.enable = true;
+  security.polkit.enable = true;
+  programs.dconf.enable = true;
+  environment.sessionVariables.XKB_DEFAULT_OPTIONS = "ctrl:nocaps";  # river reads it at start
+
+  xdg.portal = {
+    enable = true;
+    wlr.enable = true;
+    wlr.settings.screencast = {
+      chooser_type = "dmenu";
+      chooser_cmd = ''emacsclient --eval "(erwm-choose-screen-share \"$(base64 -w0)\")" | tr -d '"' | base64 -d'';
+    };
+    extraPortals = [
+      pkgs.xdg-desktop-portal-gtk
+      (pkgs.writeTextDir "share/xdg-desktop-portal/portals/erwm.portal" ''
+        [portal]
+        DBusName=org.freedesktop.impl.portal.desktop.erwm
+        Interfaces=org.freedesktop.impl.portal.FileChooser;
+      '')
+    ];
+    config.erwm = {
+      default = [ "gtk" ];
+      "org.freedesktop.impl.portal.FileChooser" = [ "erwm" ];
+      "org.freedesktop.impl.portal.ScreenCast" = [ "wlr" ];
+      "org.freedesktop.impl.portal.Screenshot" = [ "wlr" ];
+    };
+  };
+  # The screen sharing chooser runs emacsclient; NixOS user services have a fixed PATH.
+  systemd.user.services.xdg-desktop-portal-wlr.path = [ myEmacs ];
+}
+#+end_src
+
+With this module, the files from =etc/= and =share/= for the portals are not needed; =etc/river/init= still is.
+
 * Frames and monitors
 
 erwm shows one Emacs frame on each monitor. A new monitor gets a new frame; a removed monitor takes the frame erwm made for it, never a frame that existed before erwm started, and never the last frame. Each frame covers the monitor area that panels leave free.
@@ -118,7 +179,7 @@ Keys take effect at the next start of =erwm-mode=. A key river cannot send, such
 
 * Floating apps
 
-An app with a parent window (a dialog) or a fixed size floats by default; =display-buffer-alist= rules come first. A float is a small Emacs frame holding the app's buffer:
+These apps float by default, as in EWM: an app with a parent window (a dialog), an app with a fixed height, and the apps in =erwm-floating-apps=, matched by exact app id or title as =erwm-app-match= does. The default list holds the dialogs of the GTK portal (app id =xdg-desktop-portal-gtk=, which come with no parent) and picture-in-picture videos (title =Picture-in-Picture=). =display-buffer-alist= rules come first. A float is a small Emacs frame holding the app's buffer:
 
 - no minibuffer, tab bar, mode line, fringes or other Emacs decoration;
 - a thin river border, face =erwm-floating-border= (it inherits =child-frame-border=, so themes color it) and width =erwm-floating-border-width= (default 2, 0 for none);
@@ -217,13 +278,15 @@ When =erwm-session-setup= is non-nil (default), =erwm-mode= sets up the desktop 
 
 When =graphical-session.target= is already active, the session belongs to another desktop (for example erwm in a nested river), and erwm changes nothing. Set the option to nil when a login script does this work.
 
+When =erwm-server= is non-nil (default), =erwm-mode= also starts the Emacs server, as EWM runs Emacs as a daemon: the screen sharing chooser and programs with =EDITOR=emacsclient= reach this Emacs. A server this Emacs runs already is kept; when another Emacs answers on the server's name, erwm warns. erwm stops only a server it started. Both happen only in an erwm desktop (=XDG_CURRENT_DESKTOP= names erwm).
+
 * Screen sharing
 
 Screen sharing goes through xdg-desktop-portal-wlr. With the desktop name above, the portal picks it even without a =portals.conf= file, through a fallback that the portal marks as deprecated; =erwm-portals.conf= (see the section File chooser) names it outright. erwm makes Emacs its chooser: the monitors and windows to share appear in a =completing-read=. RET shares the first one, =C-g= declines.
 
 Setup:
 
-1. Start the Emacs server (=server-start=).
+1. The Emacs server must run. =erwm-mode= starts it (=erwm-server=), unless this Emacs runs one already.
 2. Create =~/.config/xdg-desktop-portal-wlr/erwm=. The repository has it as =etc/xdg-desktop-portal-wlr/erwm=:
 
 #+begin_src conf :tangle etc/xdg-desktop-portal-wlr/erwm :mkdirp yes
@@ -311,6 +374,8 @@ erwm learned from other projects, and credits them in its docstrings: [[https://
 | =erwm-clipboard=              | t                                            | next start             |
 | =erwm-session-setup=          | t                                            | next start             |
 | =erwm-file-chooser=           | t                                            | next start             |
+| =erwm-server=                 | t                                            | next start             |
+| =erwm-floating-apps=          | portal dialogs, picture-in-picture           | for new apps           |
 | =erwm-app-decorations=        | nil                                          | for new windows        |
 
 Face: =erwm-floating-border=. Keymap: =erwm-mode-map=. Hook: =erwm-mode-hook=. Constant: =erwm-screen-share-command=.
@@ -347,7 +412,7 @@ Functions for configuration: =erwm-app-match= (a =display-buffer-alist= conditio
 - Focus follows the selected window; a click selects an app's window.
 - Emacs keys and =erwm-mode-map= keys reach Emacs from apps.
 - =display-buffer-alist= places apps; =erwm-app-match= names them exactly.
-- Floating apps as decoration-free frames with a border; dialogs and fixed-size apps float; =erwm-floating-toggle=; move and resize with the mouse, from the nearest corner, with drag cursors.
+- Floating apps as decoration-free frames with a border; dialogs, fixed-height apps, portal dialogs and picture-in-picture float (=erwm-floating-apps=); =erwm-floating-toggle=; move and resize with the mouse, from the nearest corner, with drag cursors.
 - Fullscreen as buffer state, zoom for other buffers, and fullscreen that steps aside for the minibuffer.
 - Layer shell panels, launchers and lock screens; keys off while locked.
 - Monitor scale from =erwm-output-config= or a guess; =erwm-output-set-scale=.
@@ -356,4 +421,5 @@ Functions for configuration: =erwm-app-match= (a =display-buffer-alist= conditio
 - Session setup for D-Bus, systemd and =graphical-session.target=.
 - Screen sharing through xdg-desktop-portal-wlr, with Emacs as the chooser.
 - Emacs as the file chooser of the portal (=erwm-file-chooser=).
+- The Emacs server starts with =erwm-mode= (=erwm-server=).
 - Apps asked to draw no title bars (=erwm-app-decorations=).
