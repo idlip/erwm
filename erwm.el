@@ -74,6 +74,12 @@
 (defconst erwm--header-size 8
   "Size in bytes of a Wayland message header: two 32-bit words.")
 
+(defconst erwm--max-message-size 4096
+  "Largest Wayland message in bytes that a compositor accepts.
+libwayland ends the connection of a client that sends a longer one
+\(wl_client_connection_data in libwayland), so for erwm a long
+message would end the session.")
+
 (defsubst erwm--read-uint32 (bytes index)
   "Return the unsigned 32-bit integer in BYTES at INDEX."
   (logior (aref bytes index)
@@ -175,8 +181,9 @@ An `array' VALUE is a unibyte string."
 (defun erwm--encode-message (object-id opcode signature arguments)
   "Return the Wayland message for request OPCODE on OBJECT-ID.
 SIGNATURE gives the types of ARGUMENTS, as in `erwm--decode-arguments'.
-A nil object or string is sent as null.  This does the job of
-ewc--pack in ewc.el, without bindat."
+A nil object or string is sent as null.  A message longer than
+`erwm--max-message-size' signals an error and is not sent.  This does
+the job of ewc--pack in ewc.el, without bindat."
   (unless (= (length signature) (length arguments))
     (error "erwm: Signature %S does not match arguments %S"
            signature arguments))
@@ -188,7 +195,10 @@ ewc--pack in ewc.el, without bindat."
          (size (+ erwm--header-size
                   (cl-reduce #'+ (cl-mapcar #'erwm--argument-size
                                             signature arguments))))
-         (bytes (make-string size 0))
+         (bytes (if (> size erwm--max-message-size)
+                    (error "erwm: A message of %d bytes is longer than %d"
+                           size erwm--max-message-size)
+                  (make-string size 0)))
          (index erwm--header-size))
     (erwm--write-uint32 bytes 0 object-id)
     (erwm--write-uint32 bytes 4 (logior opcode (ash size 16)))

@@ -103,6 +103,14 @@ SIGNATURE types the arguments of every message."
     (should (equal (erwm-test--decode-all bytes '(string))
                    '(((3 0 "café ✓")) "")))))
 
+(ert-deftest erwm-test-encode-refuses-long-message ()
+  "A message longer than libwayland accepts signals an error."
+  (should (= (length (erwm--encode-message 3 0 '(string)
+                                           (list (make-string 4083 ?a))))
+             4096))
+  (should-error (erwm--encode-message 3 0 '(string)
+                                      (list (make-string 4084 ?a)))))
+
 (ert-deftest erwm-test-read-messages-keeps-incomplete-rest ()
   "Complete messages are read and a cut message is returned as the rest."
   (let ((bytes (concat erwm-test--message erwm-test--message
