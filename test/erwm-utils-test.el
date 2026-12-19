@@ -127,5 +127,56 @@ the annotation of Foot."
                        "--slice=app.slice" "--" "sh" "-c" "foot"))
                      (,(expand-file-name "~/") ("sh" "-c" "foot")))))))
 
+(defun erwm-utils-test--edit (field)
+  "Open the edit buffer for FIELD; return (TEXT POINT FIELD) and kill it."
+  (save-window-excursion
+    (erwm-utils--edit-field field)
+    (prog1 (list (buffer-string) (point) erwm-utils--edit-field)
+      (kill-buffer))))
+
+(ert-deftest erwm-utils-test-edit-takes-field-or-selection ()
+  "No selection gives all text with point at the cursor; a selection gives it."
+  (let ((field '(:text "hello world" :cursor 5 :anchor 5 :password nil))
+        (selected '(:text "hello world" :cursor 11 :anchor 6 :password nil)))
+    (should (equal (erwm-utils-test--edit field) (list "hello world" 6 field)))
+    (cl-letf (((symbol-function 'erwm-utils--primary)
+               (lambda (part) (concat "<" part ">"))))
+      (should (equal (car (erwm-utils-test--edit selected)) "<world>")))))
+
+(ert-deftest erwm-utils-test-edit-refuses-password ()
+  "A password field opens no buffer."
+  (let ((buffers (buffer-list))
+        (inhibit-message t))
+    (erwm-utils--edit-field '(:text "x" :cursor 1 :anchor 1 :password t))
+    (should (equal (buffer-list) buffers))))
+
+(ert-deftest erwm-utils-test-primary-only-when-it-holds-the-part ()
+  "PRIMARY wins only when it holds the selected part the app sent."
+  (cl-letf (((symbol-function 'executable-find) (lambda (_) "/bin/x"))
+            ((symbol-function 'call-process)
+             (lambda (&rest _) (insert "one two three") 0)))
+    (should (equal (erwm-utils--primary "two") "one two three"))
+    (should (equal (erwm-utils--primary "four") "four"))))
+
+(ert-deftest erwm-utils-test-finish-keeps-text-that-failed ()
+  "The buffer goes when the text went in and comes back when it did not."
+  (let (call)
+    (cl-letf (((symbol-function 'erwm-insert-text)
+               (lambda (&rest arguments) (setq call arguments))))
+      (dolist (problem '(nil "erwm: The text field changed; nothing replaced"))
+        (save-window-excursion
+          (let ((buffer (generate-new-buffer "*erwm-edit*")))
+            (pop-to-buffer buffer)
+            (insert "new")
+            (setq erwm-utils--edit-field '(:text "old"))
+            (erwm-utils-edit-finish)
+            (should-not (eq (window-buffer) buffer))
+            (should (equal (butlast call) '("new" (:text "old"))))
+            (funcall (car (last call)) problem)
+            (should (eq (buffer-live-p buffer) (and problem t)))
+            (when problem
+              (should (eq (window-buffer) buffer))
+              (kill-buffer buffer))))))))
+
 (provide 'erwm-utils-test)
 ;;; erwm-utils-test.el ends here

@@ -29,6 +29,7 @@
 
 ;;; Code:
 
+(require 'erwm)
 (require 'xdg)
 
 (defun erwm-utils--desktop-files ()
@@ -123,6 +124,72 @@
     (when (string-empty-p choice)
       (user-error "Nothing to run"))
     (erwm-utils--run (or (cadr (assoc choice candidates)) choice))))
+
+(defvar-local erwm-utils--edit-field nil
+  "The text field this buffer edits, from `erwm-read-text-field'.")
+
+(defvar-keymap erwm-utils-edit-mode-map
+  "C-c C-c" #'erwm-utils-edit-finish
+  "C-c C-k" #'erwm-utils-edit-cancel)
+
+(define-minor-mode erwm-utils-edit-mode
+  "Minor mode for a buffer of `erwm-utils-edit'."
+  :lighter " Edit"
+  (setq header-line-format
+        (substitute-command-keys
+         "\\[erwm-utils-edit-finish] send  \\[erwm-utils-edit-cancel] drop")))
+
+;;;###autoload
+(defun erwm-utils-edit ()
+  "Edit the focused app's text field, or its selection, in a buffer."
+  (interactive)
+  (erwm-read-text-field #'erwm-utils--edit-field))
+
+(defun erwm-utils--primary (part)
+  "Return the PRIMARY selection when it holds PART, else PART."
+  (with-temp-buffer
+    (let ((coding-system-for-read 'utf-8))
+      (if (and (executable-find "wl-paste")
+               (eq 0 (call-process "timeout" nil t nil "2" "wl-paste"
+                                   "--primary" "--no-newline"))
+               (string-search part (buffer-string)))
+          (buffer-string)
+        part))))
+
+(defun erwm-utils--edit-field (field)
+  "Show FIELD's selection, or all its text, in a new edit buffer."
+  (let* ((text (or (plist-get field :text) ""))
+         (cursor (or (plist-get field :cursor) 0))
+         (anchor (or (plist-get field :anchor) 0))
+         (selected (/= cursor anchor)))
+    (if (plist-get field :password)
+        (message "erwm-utils: Password fields are not edited")
+      (pop-to-buffer (generate-new-buffer "*erwm-edit*"))
+      (insert (if selected
+                  (erwm-utils--primary (substring text (min cursor anchor)
+                                                  (max cursor anchor)))
+                text))
+      (goto-char (if selected (point-min) (1+ cursor)))
+      (text-mode)
+      (erwm-utils-edit-mode)
+      (setq erwm-utils--edit-field field))))
+
+(defun erwm-utils-edit-finish ()
+  "Send the text back; the buffer returns if it does not go in."
+  (interactive)
+  (let ((buffer (current-buffer)))
+    (quit-window)
+    (erwm-insert-text (with-current-buffer buffer (buffer-string))
+                      (buffer-local-value 'erwm-utils--edit-field buffer)
+                      (lambda (problem)
+                        (if problem
+                            (pop-to-buffer buffer)
+                          (kill-buffer buffer))))))
+
+(defun erwm-utils-edit-cancel ()
+  "Drop the edit and leave the field as it is."
+  (interactive)
+  (quit-window t))
 
 (provide 'erwm-utils)
 ;;; erwm-utils.el ends here
