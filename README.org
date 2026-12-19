@@ -179,7 +179,7 @@ Keys take effect at the next start of =erwm-mode=. A key river cannot send, such
 
 * Floating apps
 
-These apps float by default, as in EWM: an app with a parent window (a dialog), an app with a fixed height, and the apps in =erwm-floating-apps=, matched by exact app id or title as =erwm-app-match= does. The default list holds the dialogs of the GTK portal (app id =xdg-desktop-portal-gtk=, which come with no parent) and picture-in-picture videos (title =Picture-in-Picture=). =display-buffer-alist= rules come first. A float is a small Emacs frame holding the app's buffer:
+These apps float by default, as in EWM: an app with a parent window (a dialog), an app with a fixed height, and the apps in =erwm-floating-apps=, matched by exact app id or title as =erwm-app-match= does. The default list holds the dialogs of the GTK portal (app id =xdg-desktop-portal-gtk=, which come with no parent), zenity's dialogs (=org.gnome.Zenity=) and picture-in-picture videos (title =Picture-in-Picture=). =display-buffer-alist= rules come first. A float is a small Emacs frame holding the app's buffer:
 
 - no minibuffer, tab bar, mode line, fringes or other Emacs decoration;
 - a thin river border, face =erwm-floating-border= (it inherits =child-frame-border=, so themes color it) and width =erwm-floating-border-width= (default 2, 0 for none);
@@ -375,7 +375,7 @@ erwm learned from other projects, and credits them in its docstrings: [[https://
 | =erwm-session-setup=          | t                                            | next start             |
 | =erwm-file-chooser=           | t                                            | next start             |
 | =erwm-server=                 | t                                            | next start             |
-| =erwm-floating-apps=          | portal dialogs, picture-in-picture           | for new apps           |
+| =erwm-floating-apps=          | portal and zenity dialogs, picture-in-picture | for new apps           |
 | =erwm-app-decorations=        | nil                                          | for new windows        |
 
 Face: =erwm-floating-border=. Keymap: =erwm-mode-map=. Hook: =erwm-mode-hook=. Constant: =erwm-screen-share-command=.

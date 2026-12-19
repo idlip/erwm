@@ -3520,14 +3520,17 @@ next start of `erwm-mode'."
   :package-version '(erwm . "0.1.0"))
 
 (defcustom erwm-floating-apps '((:app-id "xdg-desktop-portal-gtk")
+                                (:app-id "org.gnome.Zenity")
                                 (:title "Picture-in-Picture"))
   "Apps that float when they open, besides dialogs and fixed heights.
 Each entry is a plist for `erwm-app-match': an exact :app-id, an exact
 :title, or both.  A buffer name shows both, as \"TITLE - APP_ID\".  The
 default floats the dialogs of the GTK portal (file chooser, \"open
 with\", permission prompts), which come with no parent, as EWM floats
-all portal dialogs, and the picture-in-picture video of Firefox and
-its forks, as niri's default configuration does.  A
+all portal dialogs; zenity, whose every window is a script's dialog
+\(its application id, org.gnome.Zenity.desktop); and the
+picture-in-picture video of Firefox and its forks, as niri's default
+configuration does.  A
 `display-buffer-alist' rule still decides first.  A change applies to
 apps that open later."
   :type '(repeat (plist :options ((:app-id string) (:title string))))
