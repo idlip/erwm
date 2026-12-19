@@ -236,6 +236,8 @@ The =chooser_cmd= line is the value of =erwm-screen-share-command=. The file is 
 
 Some systems start xdg-desktop-portal-wlr with =--config=, and then it reads no file of its own; NixOS does this with =xdg.portal.wlr.enable=. Set the chooser there instead, for example on NixOS with =xdg.portal.wlr.settings.screencast= (=chooser_type= and =chooser_cmd= as above). That setting holds for every desktop that uses the portal.
 
+The portal runs =emacsclient=, so =emacsclient= must be on the portal service's =PATH=. Without it the chooser prints nothing and every share is declined, with only "no output found" in the portal's log. NixOS gives user services a fixed =PATH=; add the Emacs package there, for example =systemd.user.services.xdg-desktop-portal-wlr.path = [ my-emacs ];=.
+
 * File chooser
 
 When =erwm-file-chooser= is non-nil (default), Emacs answers the open and save dialogs of apps that use xdg-desktop-portal: =read-file-name= instead of a GTK dialog, =read-directory-name= for a folder. RET picks, =C-g= cancels. A save dialog starts in the app's folder with its suggested name. An app that allows several files gets one; a request to save several files at once is refused for now. File type filters are not applied.
