@@ -958,6 +958,10 @@ size is proposed again."
                               '((100 50))))
                (should (erwm-test--request-arguments
                         compositor node 'river-node-v1 'place-bottom))
+               ;; Tiled on all edges, so Emacs keeps river's size.
+               (should (equal (erwm-test--request-arguments
+                               compositor frame 'river-window-v1 'set-tiled)
+                              '((15))))
                (should (erwm-test--request-arguments
                         compositor frame 'river-window-v1 'show))
                (should (equal (erwm-test--request-arguments

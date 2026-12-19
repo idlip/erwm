@@ -1207,8 +1207,16 @@ src/lib.rs)."
            (erwm--connection-windows connection))
   (erwm--retire-frames connection))
 
+(defconst erwm--all-edges 15
+  "The edges top 1, bottom 2, left 4 and right 8 of river_window_v1.")
+
 (defun erwm--place-frame (connection output)
   "Show a frame over OUTPUT on CONNECTION, at the bottom of the stack.
+The frame is tiled on all edges (river_window_v1.set_tiled), as rau's
+output frames are (rau--new-outputframe-window): this Emacs then keeps
+the size river gives it, while an untiled toplevel resizes itself to
+keep its columns and lines when its font or scale changes
+\(toplevel_size_dictated in pwaylfns.c), and grows past the output.
 A zoomed frame (`erwm-fullscreen-toggle') is fullscreen instead.
 When no frame is free for OUTPUT, ask for a new one."
   (let ((window (erwm--output-frame-window connection output)))
@@ -1219,6 +1227,8 @@ When no frame is free for OUTPUT, ask for a new one."
            (erwm--leave-fullscreen connection window)
            (when (apply #'erwm--place-window window
                         (erwm--output-free-box output))
+             (erwm--send connection (erwm--window-id window)
+                         'set-tiled erwm--all-edges)
              (erwm--send connection (erwm--window-node-id window)
                          'place-bottom)))
           ((not (erwm--output-frame-requested output))
@@ -1244,9 +1254,6 @@ sequence (`erwm--manage-focus').  EXWM focuses a new float too
 
 ;; Defined in the Commands section, with the user's options.
 (defvar erwm-floating-border-width)
-
-(defconst erwm--all-edges 15
-  "The edges top 1, bottom 2, left 4 and right 8 of river_window_v1.")
 
 (defun erwm--set-floating-border (connection window)
   "Draw a border around the floating frame WINDOW on CONNECTION.
