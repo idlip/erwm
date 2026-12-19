@@ -317,6 +317,9 @@ its interface: erwm keeps window data in its own tables."
             :documentation "The river seat of each wl_seat erwm bound, by id.")
   (cursors (make-hash-table)
            :documentation "Id of each seat's cursor shape device, by seat.")
+  (input-method-manager
+   nil :documentation "Id of the zwp_input_method_manager_v2, or nil.")
+  (insertion nil :documentation "The `erwm--insertion' on its way, or nil.")
   (new-keys nil :documentation "Ids of key bindings not enabled yet.")
   (keyboard-held nil
                  :documentation "Non-nil while a global key's command runs.")
@@ -739,7 +742,7 @@ return as soon as data comes: Info node `(elisp)Accepting Output'."
 They may change window management state and rendering state.  When
 one fails, erwm still finishes the sequence.")
 
-(defvar erwm--render-functions nil
+(defvar erwm--render-functions (list #'erwm--start-insertion)
   "Functions to call with the connection in each render sequence.
 They may change rendering state only.  When one fails, erwm still
 finishes the sequence.")
@@ -764,6 +767,7 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (erwm--add-libinput-listeners connection)
           (erwm--add-layer-listeners connection)
           (erwm--add-head-listeners connection)
+          (erwm--add-insertion-listeners connection)
           (erwm--tag-frames connection (erwm--emacs-frames))
           (setf (erwm--connection-manager connection)
                 (erwm--bind connection 'river-window-manager-v1))
@@ -779,6 +783,8 @@ roundtrip lets river's unavailable event arrive before erwm returns."
                 (erwm--bind-offered connection 'river-input-manager-v1))
           (setf (erwm--connection-libinput-config connection)
                 (erwm--bind-offered connection 'river-libinput-config-v1))
+          (setf (erwm--connection-input-method-manager connection)
+                (erwm--bind-offered connection 'zwp-input-method-manager-v2))
           (erwm--roundtrip connection erwm--answer-seconds)
           (setq erwm--connection connection)
           (add-hook 'window-state-change-functions #'erwm--on-window-change)
@@ -3273,10 +3279,11 @@ KIND is move, or the (LEFT . TOP) corner a resize drags."
     (_ 'se-resize)))
 
 (defun erwm--on-wl-seat (connection seat name)
-  "Bind the wl_seat global NAME of SEAT on CONNECTION, for its cursor.
-Only when river offers cursor shapes: erwm needs the wl_seat for
-nothing else."
-  (when (erwm--connection-cursor-manager connection)
+  "Bind the wl_seat global NAME of SEAT on CONNECTION.
+Only when river offers cursor shapes or an input method: erwm needs
+the wl_seat for its cursor and for `erwm--start-insertion' alone."
+  (when (or (erwm--connection-cursor-manager connection)
+            (erwm--connection-input-method-manager connection))
     (puthash (erwm--bind-name connection name) seat
              (erwm--connection-wl-seats connection))))
 
@@ -3286,7 +3293,8 @@ A pointer is bit 1 of CAPABILITIES (wl_seat.capability); asking for
 one without it is a protocol error."
   (let ((seat (gethash wl-seat (erwm--connection-wl-seats connection)))
         (cursors (erwm--connection-cursors connection)))
-    (when (and seat (/= 0 (logand capabilities 1))
+    (when (and seat (erwm--connection-cursor-manager connection)
+               (/= 0 (logand capabilities 1))
                (not (gethash seat cursors)))
       (puthash seat (erwm--send connection
                                 (erwm--connection-cursor-manager connection)
@@ -3316,6 +3324,185 @@ their release needs a wl_seat version erwm does not check."
                (when (eq river-seat seat)
                  (remhash wl-seat wl-seats)))
              wl-seats)))
+
+;;;; Inserting text
+
+;; `erwm-insert-text' puts text into the focused app's text field the
+;; way an input method such as fcitx5 does, through river's relay
+;; between input methods and text inputs (river/InputRelay.zig).  No
+;; key events are sent, so no key reaches an Emacs binding or an app
+;; shortcut, and the clipboard stays as it is.  erwm makes the input
+;; method for one insertion and destroys it after: river tells apps
+;; about text input only while an input method exists
+;; (InputRelay.focus), so the rest of the time nothing changes for
+;; them, and fcitx5 or ibus can take the one slot.  EWM inserts as the
+;; compositor and sends the whole text in one commit_string
+;; (text_input.rs, commit_active); erwm cuts it into pieces, because
+;; a Wayland message holds at most 4000 bytes of text
+;; (input-method-unstable-v2.xml), and libwayland ends the connection
+;; of an app that gets a longer one.  Uses: Wayland wire format,
+;; Window management, Moving and resizing floats (the wl_seat).
+
+(cl-defstruct (erwm--insertion (:constructor erwm--insertion-create)
+                               (:copier nil))
+  "Text on its way into the text field of the focused app."
+  (text nil :documentation "The text to insert.")
+  (input-method nil :documentation "Id of its zwp_input_method_v2, once made.")
+  (done-count 0 :documentation "Number of done events: a commit's serial.")
+  (active nil :documentation "Non-nil while river says a text field is active.")
+  (timer nil :documentation "Timer that gives up when no text field takes it."))
+
+(defconst erwm--insert-seconds 2
+  "Seconds erwm waits for a text field to take inserted text.")
+
+(defconst erwm--commit-bytes 4000
+  "Most bytes of text in one commit_string (input-method-unstable-v2.xml).")
+
+(defun erwm-insert-text (text)
+  "Insert TEXT into the text field of the app that has the keyboard.
+The app gets TEXT as text from an input method, not as keys or a
+paste: no key reaches Emacs or the app's shortcuts, and the clipboard
+stays as it is.  TEXT goes in once an app has the keyboard, so a
+command run from the minibuffer or from a global key works too.  This
+returns at once.  When no text field takes TEXT within
+`erwm--insert-seconds', or another input method holds the keyboard,
+erwm says so in the echo area.  The app must support text-input-v3;
+X11 apps cannot."
+  (interactive "sInsert text: ")
+  (let ((connection (or erwm--connection (user-error "erwm: Not running"))))
+    (cond ((not (erwm--connection-input-method-manager connection))
+           (user-error "erwm: The compositor offers no input method"))
+          ((erwm--connection-insertion connection)
+           (user-error "erwm: The previous text is still on its way"))
+          ((string-search "\0" text)
+           (error "erwm: Text with a null character cannot be inserted")))
+    (setf (erwm--connection-insertion connection)
+          (erwm--insertion-create
+           :text text
+           :timer (run-at-time erwm--insert-seconds nil
+                               #'erwm--give-up-insertion connection)))
+    (erwm--send connection (erwm--connection-manager connection)
+                'manage-dirty)))
+
+(defun erwm--app-focused-p (connection)
+  "Return non-nil when an app, not an Emacs frame, has the keys on CONNECTION."
+  (when-let* ((window (erwm--connection-focused connection)))
+    (and (erwm--window-buffer window)
+         (not (erwm--connection-locked connection))
+         (not (erwm--connection-layer-exclusive connection)))))
+
+(defun erwm--start-insertion (connection)
+  "Make the input method for the waiting insertion on CONNECTION.
+Only once an app has the keyboard: river applies focus when the manage
+sequence ends (manageFinish in river/Seat.zig), before this render
+sequence, and gives a new input method the focused window's text
+input (InputRelay.newInputMethod).  Made while Emacs has the keyboard,
+it would get Emacs's text input instead."
+  (when-let* ((insertion (erwm--connection-insertion connection))
+              ((not (erwm--insertion-input-method insertion)))
+              ((erwm--app-focused-p connection))
+              (wl-seat (cl-loop for wl-seat being the hash-keys
+                                of (erwm--connection-wl-seats connection)
+                                return wl-seat)))
+    (setf (erwm--insertion-input-method insertion)
+          (erwm--send connection
+                      (erwm--connection-input-method-manager connection)
+                      'get-input-method wl-seat))))
+
+(defun erwm--add-insertion-listeners (connection)
+  "Listen on CONNECTION to the input method of an insertion."
+  (erwm--add-listener connection 'zwp-input-method-v2 'activate
+                      #'erwm--on-input-method-activate)
+  (erwm--add-listener connection 'zwp-input-method-v2 'deactivate
+                      #'erwm--on-input-method-deactivate)
+  (erwm--add-listener connection 'zwp-input-method-v2 'done
+                      #'erwm--on-input-method-done)
+  (erwm--add-listener connection 'zwp-input-method-v2 'unavailable
+                      #'erwm--on-input-method-unavailable))
+
+(defun erwm--insertion-of (connection input-method)
+  "Return the insertion on CONNECTION that INPUT-METHOD serves, or nil.
+Events can still come for the input method of an ended insertion."
+  (let ((insertion (erwm--connection-insertion connection)))
+    (and insertion
+         (eql (erwm--insertion-input-method insertion) input-method)
+         insertion)))
+
+(defun erwm--on-input-method-activate (connection input-method)
+  "Note that a text field is active for INPUT-METHOD on CONNECTION.
+Like all input method state, it counts from the next done event
+\(zwp_input_method_v2.activate)."
+  (when-let* ((insertion (erwm--insertion-of connection input-method)))
+    (setf (erwm--insertion-active insertion) t)))
+
+(defun erwm--on-input-method-deactivate (connection input-method)
+  "Note that no text field is active for INPUT-METHOD on CONNECTION."
+  (when-let* ((insertion (erwm--insertion-of connection input-method)))
+    (setf (erwm--insertion-active insertion) nil)))
+
+(defun erwm--on-input-method-done (connection input-method)
+  "Insert the text once a done event of INPUT-METHOD shows an active field.
+CONNECTION holds the insertion.
+A commit's serial is the number of done events so far
+\(zwp_input_method_v2.commit).  When Emacs has taken the keyboard
+meanwhile, the active field may be Emacs's, so erwm gives up."
+  (when-let* ((insertion (erwm--insertion-of connection input-method)))
+    (cl-incf (erwm--insertion-done-count insertion))
+    (when (erwm--insertion-active insertion)
+      (if (not (erwm--app-focused-p connection))
+          (erwm--end-insertion
+           connection "erwm: Emacs took the keyboard; nothing inserted")
+        (erwm--commit-text connection insertion)
+        (erwm--end-insertion connection nil)))))
+
+(defun erwm--on-input-method-unavailable (connection input-method)
+  "Give up the insertion of INPUT-METHOD on CONNECTION.
+river allows one input method per seat (InputRelay.newInputMethod)."
+  (when (erwm--insertion-of connection input-method)
+    (erwm--end-insertion
+     connection "erwm: Another input method, such as fcitx5, is running")))
+
+(defun erwm--give-up-insertion (connection)
+  "Give up the insertion on CONNECTION: no text field took it in time."
+  (when (and (eq connection erwm--connection)
+             (erwm--connection-insertion connection))
+    (erwm--end-insertion connection "erwm: No text field took the text")))
+
+(defun erwm--commit-text (connection insertion)
+  "Send the text of INSERTION on CONNECTION, one commit for each piece."
+  (let ((input-method (erwm--insertion-input-method insertion)))
+    (dolist (piece (erwm--split-utf-8 (erwm--insertion-text insertion)
+                                      erwm--commit-bytes))
+      (erwm--send connection input-method 'commit-string piece)
+      (erwm--send connection input-method 'commit
+                  (erwm--insertion-done-count insertion)))))
+
+(defun erwm--split-utf-8 (text bytes)
+  "Return TEXT cut into pieces of at most BYTES bytes of UTF-8.
+No piece splits a character.  `string-bytes' is the UTF-8 size of
+Unicode text, and more for raw bytes, so a piece is never too long."
+  (let ((pieces nil)
+        (start 0))
+    (while (< start (length text))
+      (let* ((end (min (length text) (+ start bytes)))
+             (excess (- (string-bytes (substring text start end)) bytes)))
+        (while (> excess 0)
+          (setq end (- end (max 1 (/ excess 4)))
+                excess (- (string-bytes (substring text start end)) bytes)))
+        (push (substring text start end) pieces)
+        (setq start end)))
+    (nreverse pieces)))
+
+(defun erwm--end-insertion (connection problem)
+  "Destroy the input method of the insertion on CONNECTION and forget it.
+Say PROBLEM in the echo area when it is non-nil."
+  (let ((insertion (erwm--connection-insertion connection)))
+    (cancel-timer (erwm--insertion-timer insertion))
+    (when-let* ((input-method (erwm--insertion-input-method insertion)))
+      (erwm--send connection input-method 'destroy))
+    (setf (erwm--connection-insertion connection) nil)
+    (when problem
+      (message "%s" problem))))
 
 ;;;; Commands
 

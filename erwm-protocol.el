@@ -558,6 +558,31 @@
      [(destroy)
       (set-shape uint uint)]
      :events
+     [])
+    (zwp-input-method-v2
+     :version 1
+     :requests
+     [(commit-string string)
+      (set-preedit-string string int int)
+      (delete-surrounding-text uint uint)
+      (commit uint)
+      (get-input-popup-surface (new-id zwp-input-popup-surface-v2) object)
+      (grab-keyboard (new-id zwp-input-method-keyboard-grab-v2))
+      (destroy)]
+     :events
+     [(activate)
+      (deactivate)
+      (surrounding-text string uint uint)
+      (text-change-cause uint)
+      (content-type uint uint)
+      (done)
+      (unavailable)])
+    (zwp-input-method-manager-v2
+     :version 1
+     :requests
+     [(get-input-method object (new-id zwp-input-method-v2))
+      (destroy)]
+     :events
      []))
   "Wayland interfaces erwm can speak, from the XML in protocol/.
 Each entry is (INTERFACE :version VERSION :requests REQUESTS :events

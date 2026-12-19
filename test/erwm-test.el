@@ -3440,5 +3440,187 @@ to a destroyed object."
                         compositor binding 'river-xkb-binding-v1
                         'enable))))))))
 
+(ert-deftest erwm-test-split-utf-8 ()
+  "Pieces stay within the byte limit, keep whole characters and join back."
+  (let* ((clef (string #x1D11E))
+         (text (concat (make-string 9 ?a) "é中" clef "b")))
+    (should (equal (erwm--split-utf-8 text 4)
+                   (list "aaaa" "aaaa" "aé" "中" clef "b")))
+    (should (equal (erwm--split-utf-8 (make-string 9000 ?a) 4000)
+                   (list (make-string 4000 ?a) (make-string 4000 ?a)
+                         (make-string 1000 ?a))))
+    (should-not (erwm--split-utf-8 "" 4000))))
+
+(defun erwm-test--insertion-connection (&optional focused)
+  "Return a connection with an input method manager and the wl_seat 101.
+FOCUSED is the window erwm gave the keys, by default an app."
+  (let ((connection (erwm--connection-create :manager 5)))
+    (setf (erwm--connection-input-method-manager connection) 50
+          (erwm--connection-focused connection)
+          (or focused (erwm--window-create :buffer (current-buffer))))
+    (puthash 101 7 (erwm--connection-wl-seats connection))
+    connection))
+
+(defmacro erwm-test--with-messages (messages &rest body)
+  "Run BODY with `message' pushing each text onto MESSAGES."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'message)
+              (lambda (format &rest arguments)
+                (push (apply #'format-message format arguments) ,messages))))
+     ,@body))
+
+(ert-deftest erwm-test-insert-text-refuses ()
+  "Without erwm, an input method, a free slot or with a null, nothing waits."
+  (let ((erwm--connection nil))
+    (should-error (erwm-insert-text "a") :type 'user-error))
+  (let ((erwm--connection (erwm-test--insertion-connection)))
+    (setf (erwm--connection-input-method-manager erwm--connection) nil)
+    (should-error (erwm-insert-text "a") :type 'user-error)
+    (setf (erwm--connection-input-method-manager erwm--connection) 50
+          (erwm--connection-insertion erwm--connection)
+          (erwm--insertion-create :text "x"))
+    (should-error (erwm-insert-text "a") :type 'user-error)
+    (setf (erwm--connection-insertion erwm--connection) nil)
+    (should-error (erwm-insert-text "a\0b"))
+    (should-not (erwm--connection-insertion erwm--connection))))
+
+(ert-deftest erwm-test-insert-text-waits-for-a-manage-sequence ()
+  "Inserting keeps the text and asks river for a manage sequence."
+  (let* ((erwm--connection (erwm-test--insertion-connection))
+         (sent nil))
+    (erwm-test--with-stub-send sent
+      (erwm-insert-text "hello"))
+    (let ((insertion (erwm--connection-insertion erwm--connection)))
+      (unwind-protect
+          (progn
+            (should (equal (erwm--insertion-text insertion) "hello"))
+            (should (equal sent '((5 manage-dirty)))))
+        (cancel-timer (erwm--insertion-timer insertion))))))
+
+(ert-deftest erwm-test-input-method-only-while-an-app-has-the-keys ()
+  "The input method is made once, and only while an app has the keys."
+  (let* ((frame-window (erwm--window-create))
+         (connection (erwm-test--insertion-connection frame-window))
+         (sent nil))
+    (setf (erwm--connection-insertion connection)
+          (erwm--insertion-create :text "hello"))
+    (erwm-test--with-stub-send sent
+      (erwm--start-insertion connection)
+      (should-not sent)
+      (setf (erwm--connection-focused connection)
+            (erwm--window-create :buffer (current-buffer))
+            (erwm--connection-locked connection) t)
+      (erwm--start-insertion connection)
+      (should-not sent)
+      (setf (erwm--connection-locked connection) nil
+            (erwm--connection-layer-exclusive connection) t)
+      (erwm--start-insertion connection)
+      (should-not sent)
+      (setf (erwm--connection-layer-exclusive connection) nil)
+      (erwm--start-insertion connection)
+      (erwm--start-insertion connection))
+    (should (equal sent '((50 get-input-method 101))))
+    (should (= (erwm--insertion-input-method
+                (erwm--connection-insertion connection))
+               101))))
+
+(defun erwm-test--run-insertion (text events &optional connection)
+  "Feed EVENTS to the input method 60 of an insertion of TEXT.
+EVENTS are listener functions, called with the connection and 60.
+Return (SENT MESSAGES INSERTION-LEFT TIMER-LEFT): requests in order,
+messages, the insertion still waiting, if any, and whether its timer
+still runs."
+  (let* ((connection (or connection (erwm-test--insertion-connection)))
+         (sent nil)
+         (messages nil)
+         (timer (run-at-time 60 nil #'ignore)))
+    (setf (erwm--connection-insertion connection)
+          (erwm--insertion-create :text text :input-method 60 :timer timer))
+    (erwm-test--with-stub-send sent
+      (erwm-test--with-messages messages
+        (dolist (event events)
+          (funcall event connection 60))))
+    (let ((left (erwm--connection-insertion connection))
+          (running (and (memq timer timer-list) t)))
+      (cancel-timer timer)
+      (list (reverse sent) messages left running))))
+
+(ert-deftest erwm-test-insertion-commits-after-done ()
+  "An active field at done gets the text in pieces, then the input method goes."
+  (let ((result (erwm-test--run-insertion
+                 (make-string 4001 ?a)
+                 (list #'erwm--on-input-method-done
+                       #'erwm--on-input-method-activate
+                       #'erwm--on-input-method-done))))
+    (should (equal (car result)
+                   (list (list 60 'commit-string (make-string 4000 ?a))
+                         '(60 commit 2)
+                         '(60 commit-string "a")
+                         '(60 commit 2)
+                         '(60 destroy))))
+    (should-not (nth 1 result))
+    (should-not (nth 2 result))
+    (should-not (nth 3 result))))
+
+(ert-deftest erwm-test-insertion-waits-for-an-active-field ()
+  "No commit for a field that deactivated, or for another input method."
+  (let ((result (erwm-test--run-insertion
+                 "hello"
+                 (list #'erwm--on-input-method-activate
+                       #'erwm--on-input-method-deactivate
+                       #'erwm--on-input-method-done
+                       (lambda (connection _id)
+                         (erwm--on-input-method-activate connection 61)
+                         (erwm--on-input-method-done connection 61))))))
+    (should-not (car result))
+    (should (nth 2 result))
+    (should (nth 3 result))))
+
+(ert-deftest erwm-test-insertion-gives-up-when-emacs-has-the-keys ()
+  "When Emacs took the keys, the active field may be Emacs's: no commit."
+  (let ((result (erwm-test--run-insertion
+                 "hello"
+                 (list #'erwm--on-input-method-activate
+                       #'erwm--on-input-method-done)
+                 (erwm-test--insertion-connection (erwm--window-create)))))
+    (should (equal (car result) '((60 destroy))))
+    (should (equal (nth 1 result)
+                   '("erwm: Emacs took the keyboard; nothing inserted")))
+    (should-not (nth 2 result))))
+
+(ert-deftest erwm-test-insertion-unavailable-and-timeout ()
+  "Another input method, or no field in time, ends the insertion with a message."
+  (let ((result (erwm-test--run-insertion
+                 "hello" (list #'erwm--on-input-method-unavailable))))
+    (should (equal (car result) '((60 destroy))))
+    (should (string-match-p "Another input method" (car (nth 1 result))))
+    (should-not (nth 2 result)))
+  (let* ((erwm--connection (erwm-test--insertion-connection))
+         (result (erwm-test--run-insertion
+                  "hello"
+                  (list (lambda (connection _id)
+                          (erwm--give-up-insertion connection)))
+                  erwm--connection)))
+    (should (equal (car result) '((60 destroy))))
+    (should (equal (nth 1 result) '("erwm: No text field took the text"))))
+  (let* ((erwm--connection nil)
+         (result (erwm-test--run-insertion
+                  "hello"
+                  (list (lambda (connection _id)
+                          (erwm--give-up-insertion connection))))))
+    (should-not (car result))
+    (should (nth 2 result))))
+
+(ert-deftest erwm-test-wl-seat-for-input-method ()
+  "The wl_seat is bound for the input method alone; no cursor device then."
+  (let ((connection (erwm--connection-create :registry 2))
+        (sent nil))
+    (puthash 12 '(wl-seat . 9) (erwm--connection-globals connection))
+    (setf (erwm--connection-input-method-manager connection) 50)
+    (erwm-test--with-stub-send sent
+      (erwm--on-wl-seat connection 7 12)
+      (erwm--on-seat-capabilities connection 101 3))
+    (should (equal (mapcar #'cadr sent) '(bind)))))
+
 (provide 'erwm-test)
 ;;; erwm-test.el ends here

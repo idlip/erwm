@@ -4,7 +4,8 @@
 
 ;; A development tool, not part of the package.  Run with: just protocols
 ;; The XML files come from river v0.5.2, Wayland f2ecaa6,
-;; wayland-protocols-wlr 0.3.12 and wayland-protocols 1.48.
+;; wayland-protocols-wlr 0.3.12, wayland-protocols 1.48 and
+;; wayland-protocols-misc 0.3.12.
 ;;
 ;; This is an Elisp wayland-scanner.  ewc-read in ewc.el (rau, commit
 ;; 85a78f7, URL https://github.com/thkoch2001/rau) does the same job
@@ -32,7 +33,9 @@
     ("river-virtual-keyboard-v1.xml")
     ("river-touch-gestures-v1.xml")
     ("wlr-output-management-unstable-v1.xml")
-    ("cursor-shape-v1.xml"))
+    ("cursor-shape-v1.xml")
+    ("input-method-unstable-v2.xml" "zwp_input_method_manager_v2"
+     "zwp_input_method_v2"))
   "Each entry is (FILE INTERFACE...).  No INTERFACE means all of them.")
 
 (defun erwm-generate--symbol (name)
