@@ -789,6 +789,8 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (setq erwm--connection connection)
           (add-hook 'window-state-change-functions #'erwm--on-window-change)
           (add-hook 'post-command-hook #'erwm--release-keyboard)
+          (add-hook 'kill-emacs-hook #'erwm--exit-session)
+          (advice-add 'save-buffers-kill-emacs :around #'erwm--note-restart)
           (erwm--start-clipboard connection)
           (erwm--set-up-session connection)
           (erwm--start-file-chooser)
@@ -1128,6 +1130,8 @@ inside `erwm--disconnect': `delete-process' runs the sentinel at once
   (when (eq connection erwm--connection)
     (remove-hook 'window-state-change-functions #'erwm--on-window-change)
     (remove-hook 'post-command-hook #'erwm--release-keyboard)
+    (remove-hook 'kill-emacs-hook #'erwm--exit-session)
+    (advice-remove 'save-buffers-kill-emacs #'erwm--note-restart)
     (erwm--stop-clipboard)
     (erwm--stop-file-chooser)
     (erwm--stop-server)
@@ -3591,6 +3595,36 @@ insertion's done function."
       (message "%s" problem))
     (when-let* ((done-function (erwm--insertion-done-function insertion)))
       (funcall done-function problem))))
+
+;;;; Ending the session
+
+;; river runs its init program once and never watches it
+;; (river/main.zig), so a killed Emacs would leave river running with no
+;; window manager.  `kill-emacs' therefore ends the river session too,
+;; with river_window_manager_v1.exit_session, which river asks window
+;; managers to use only when the user asks to exit.  `restart-emacs'
+;; re-executes Emacs with the same arguments (files.el), so river and
+;; the apps stay and erwm-mode starts again.  Uses: Window management.
+
+(defvar erwm--restarting nil
+  "Non-nil while `restart-emacs' shuts this Emacs down.")
+
+(defun erwm--note-restart (function &optional arg restart)
+  "Call FUNCTION, `save-buffers-kill-emacs', with ARG and RESTART.
+`kill-emacs-hook' cannot see RESTART, so bind it for the hook."
+  (let ((erwm--restarting restart))
+    (funcall function arg restart)))
+
+(defun erwm--exit-session ()
+  "End the river session, unless Emacs restarts; a `kill-emacs-hook' function.
+The round trip lets river see the request before this Emacs exits;
+river closing the connection first is the expected answer."
+  (when (and erwm--connection (not erwm--restarting))
+    (erwm--send erwm--connection
+                (erwm--connection-manager erwm--connection) 'exit-session)
+    (condition-case nil
+        (erwm--roundtrip erwm--connection erwm--answer-seconds)
+      (error nil))))
 
 ;;;; Commands
 

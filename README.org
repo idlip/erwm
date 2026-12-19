@@ -126,6 +126,10 @@ in {
 
 With this module, the files from =etc/= and =share/= for the portals are not needed; =etc/river/init= still is.
 
+* Quitting and restarting
+
+river runs its init program once and never watches it, so erwm ends the river session when Emacs is killed. =M-x kill-emacs= (and =C-x C-c=) asks river to exit with all its apps: it logs you out. =M-x restart-emacs= restarts Emacs with the same arguments, so river and the apps stay and =erwm-mode= starts again, and apps get new buffers. Turning =erwm-mode= off leaves river and the apps running with no window manager. A crash or =kill -9= runs no hook and leaves river running.
+
 * Frames and monitors
 
 erwm shows one Emacs frame on each monitor. A new monitor gets a new frame; a removed monitor takes the frame erwm made for it, never a frame that existed before erwm started, and never the last frame. Each frame covers the monitor area that panels leave free.
@@ -413,6 +417,7 @@ Functions for configuration: =erwm-app-match= (a =display-buffer-alist= conditio
 - Emacs keys and =erwm-mode-map= keys reach Emacs from apps.
 - =display-buffer-alist= places apps; =erwm-app-match= names them exactly.
 - Floating apps as decoration-free frames with a border; dialogs, fixed-height apps, portal dialogs and picture-in-picture float (=erwm-floating-apps=); =erwm-floating-toggle=; move and resize with the mouse, from the nearest corner, with drag cursors.
+- =kill-emacs= ends the river session; =restart-emacs= keeps it.
 - Fullscreen as buffer state, zoom for other buffers, and fullscreen that steps aside for the minibuffer.
 - Layer shell panels, launchers and lock screens; keys off while locked.
 - Monitor scale from =erwm-output-config= or a guess; =erwm-output-set-scale=.

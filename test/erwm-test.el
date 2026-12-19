@@ -2634,6 +2634,49 @@ a server it started."
           (erwm--stop-server)
           (should (equal started '(stop start))))))))
 
+(ert-deftest erwm-test-kill-emacs-ends-session ()
+  "Killing Emacs asks river to end the session and waits for it; a
+restart (`restart-emacs') or no erwm session does not; the hook and the
+advice stand while erwm runs."
+  (let ((connection (erwm--connection-create :manager 5))
+        (steps nil))
+    (cl-letf (((symbol-function 'erwm--send)
+               (lambda (_connection id request &rest _)
+                 (push (list 'send id request) steps)))
+              ((symbol-function 'erwm--roundtrip)
+               (lambda (&rest _) (push 'roundtrip steps)
+                 (error "Connection closed"))))
+      (let ((erwm--connection nil))
+        (erwm--exit-session))
+      (let ((erwm--connection connection)
+            (erwm--restarting t))
+        (erwm--exit-session))
+      (should-not steps)
+      (let ((erwm--connection connection))
+        (erwm--exit-session))
+      (should (equal (reverse steps) '((send 5 exit-session) roundtrip))))
+    ;; The advice sets the flag only for a restart, and only inside the call.
+    (let ((seen nil))
+      (erwm--note-restart (lambda (&rest _) (push erwm--restarting seen)) nil t)
+      (erwm--note-restart (lambda (&rest _) (push erwm--restarting seen)) nil nil)
+      (should (equal seen '(nil t)))
+      (should-not erwm--restarting))))
+
+(ert-deftest erwm-test-session-wires-the-exit ()
+  "Start puts the exit hook and the restart advice on; ending the
+session takes them off again."
+  (erwm-test--with-fake-server
+   (erwm-test--fake-river)
+   (lambda (socket _compositor)
+     (let ((started (erwm--start socket)))
+       (should (memq #'erwm--exit-session kill-emacs-hook))
+       (should (advice-member-p #'erwm--note-restart
+                                'save-buffers-kill-emacs))
+       (erwm--stop started)
+       (should-not (memq #'erwm--exit-session kill-emacs-hook))
+       (should-not (advice-member-p #'erwm--note-restart
+                                    'save-buffers-kill-emacs))))))
+
 ;;; Moving floats
 
 (defmacro erwm-test--with-stub-send (sent &rest body)
