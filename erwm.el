@@ -3340,13 +3340,21 @@ their release needs a wl_seat version erwm does not check."
 ;; (text_input.rs, commit_active); erwm cuts it into pieces, because
 ;; a Wayland message holds at most 4000 bytes of text
 ;; (input-method-unstable-v2.xml), and libwayland ends the connection
-;; of an app that gets a longer one.  Uses: Wayland wire format,
+;; of an app that gets a longer one.  `erwm-read-text-field' reads
+;; the field the same way, from the surrounding text river passes on,
+;; which the app limits to 4000 bytes.  Uses: Wayland wire format,
 ;; Window management, Moving and resizing floats (the wl_seat).
 
 (cl-defstruct (erwm--insertion (:constructor erwm--insertion-create)
                                (:copier nil))
-  "Text on its way into the text field of the focused app."
+  "Text on its way into the text field of the focused app, or a read."
   (text nil :documentation "The text to insert.")
+  (field nil :documentation "The field whose text TEXT replaces, or nil.")
+  (done-function nil :documentation "Called with nil or the problem.")
+  (read-function nil
+                 :documentation "Called with the field, for a read only.")
+  (surrounding nil :documentation "(TEXT CURSOR ANCHOR), bytes, from river.")
+  (content-type nil :documentation "(HINT . PURPOSE) from river.")
   (input-method nil :documentation "Id of its zwp_input_method_v2, once made.")
   (done-count 0 :documentation "Number of done events: a commit's serial.")
   (active nil :documentation "Non-nil while river says a text field is active.")
@@ -3358,29 +3366,49 @@ their release needs a wl_seat version erwm does not check."
 (defconst erwm--commit-bytes 4000
   "Most bytes of text in one commit_string (input-method-unstable-v2.xml).")
 
-(defun erwm-insert-text (text)
+(defun erwm-insert-text (text &optional field done-function)
   "Insert TEXT into the text field of the app that has the keyboard.
 The app gets TEXT as text from an input method, not as keys or a
 paste: no key reaches Emacs or the app's shortcuts, and the clipboard
 stays as it is.  TEXT goes in once an app has the keyboard, so a
-command run from the minibuffer or from a global key works too.  This
-returns at once.  When no text field takes TEXT within
-`erwm--insert-seconds', or another input method holds the keyboard,
-erwm says so in the echo area.  The app must support text-input-v3;
-X11 apps cannot."
+command run from the minibuffer or from a global key works too.
+With FIELD, from `erwm-read-text-field', TEXT replaces the selected
+text of FIELD, or all of FIELD's text when nothing was selected; erwm
+does so only while the field still shows the same text.  This
+returns at once.  DONE-FUNCTION, when non-nil, is called later with
+nil when TEXT went in, or with the problem.  When no text field takes
+TEXT within `erwm--insert-seconds', or another input method holds the
+keyboard, erwm also says so in the echo area.  The app must support
+text-input-v3; X11 apps cannot."
   (interactive "sInsert text: ")
+  (when (string-search "\0" text)
+    (error "erwm: Text with a null character cannot be inserted"))
+  (erwm--start-text-input
+   (erwm--insertion-create :text text :field field
+                           :done-function done-function)))
+
+(defun erwm-read-text-field (function)
+  "Call FUNCTION with the text field of the app that has the keyboard.
+FUNCTION gets a plist: :text is the text around the cursor, up to
+4000 bytes, as much as the app sends, or nil when it sends none;
+:cursor and :anchor are character positions in it, equal when
+nothing is selected; :password is non-nil for a password field
+\(text-input-unstable-v3.xml, content_hint and content_purpose).
+Give the plist to `erwm-insert-text' to replace the text.  As there,
+this returns at once, and a problem shows in the echo area."
+  (erwm--start-text-input (erwm--insertion-create :read-function function)))
+
+(defun erwm--start-text-input (insertion)
+  "Make INSERTION wait for an app's text field on the running connection."
   (let ((connection (or erwm--connection (user-error "erwm: Not running"))))
     (cond ((not (erwm--connection-input-method-manager connection))
            (user-error "erwm: The compositor offers no input method"))
           ((erwm--connection-insertion connection)
-           (user-error "erwm: The previous text is still on its way"))
-          ((string-search "\0" text)
-           (error "erwm: Text with a null character cannot be inserted")))
-    (setf (erwm--connection-insertion connection)
-          (erwm--insertion-create
-           :text text
-           :timer (run-at-time erwm--insert-seconds nil
-                               #'erwm--give-up-insertion connection)))
+           (user-error "erwm: The previous text is still on its way")))
+    (setf (erwm--insertion-timer insertion)
+          (run-at-time erwm--insert-seconds nil
+                       #'erwm--give-up-insertion connection)
+          (erwm--connection-insertion connection) insertion)
     (erwm--send connection (erwm--connection-manager connection)
                 'manage-dirty)))
 
@@ -3415,6 +3443,10 @@ it would get Emacs's text input instead."
                       #'erwm--on-input-method-activate)
   (erwm--add-listener connection 'zwp-input-method-v2 'deactivate
                       #'erwm--on-input-method-deactivate)
+  (erwm--add-listener connection 'zwp-input-method-v2 'surrounding-text
+                      #'erwm--on-input-method-surrounding-text)
+  (erwm--add-listener connection 'zwp-input-method-v2 'content-type
+                      #'erwm--on-input-method-content-type)
   (erwm--add-listener connection 'zwp-input-method-v2 'done
                       #'erwm--on-input-method-done)
   (erwm--add-listener connection 'zwp-input-method-v2 'unavailable
@@ -3440,20 +3472,61 @@ Like all input method state, it counts from the next done event
   (when-let* ((insertion (erwm--insertion-of connection input-method)))
     (setf (erwm--insertion-active insertion) nil)))
 
+(defun erwm--on-input-method-surrounding-text (connection input-method
+                                                           text cursor anchor)
+  "Keep the field's TEXT, CURSOR and ANCHOR for INPUT-METHOD on CONNECTION."
+  (when-let* ((insertion (erwm--insertion-of connection input-method)))
+    (setf (erwm--insertion-surrounding insertion) (list text cursor anchor))))
+
+(defun erwm--on-input-method-content-type (connection input-method
+                                                      hint purpose)
+  "Keep the field's content HINT and PURPOSE for INPUT-METHOD on CONNECTION."
+  (when-let* ((insertion (erwm--insertion-of connection input-method)))
+    (setf (erwm--insertion-content-type insertion) (cons hint purpose))))
+
 (defun erwm--on-input-method-done (connection input-method)
-  "Insert the text once a done event of INPUT-METHOD shows an active field.
-CONNECTION holds the insertion.
-A commit's serial is the number of done events so far
+  "Act once a done event of INPUT-METHOD shows an active field.
+CONNECTION holds the insertion, which reads the field or puts its
+text in.  A commit's serial is the number of done events so far
 \(zwp_input_method_v2.commit).  When Emacs has taken the keyboard
 meanwhile, the active field may be Emacs's, so erwm gives up."
   (when-let* ((insertion (erwm--insertion-of connection input-method)))
     (cl-incf (erwm--insertion-done-count insertion))
     (when (erwm--insertion-active insertion)
-      (if (not (erwm--app-focused-p connection))
-          (erwm--end-insertion
-           connection "erwm: Emacs took the keyboard; nothing inserted")
-        (erwm--commit-text connection insertion)
-        (erwm--end-insertion connection nil)))))
+      (let ((field (erwm--current-field insertion))
+            (read-function (erwm--insertion-read-function insertion)))
+        (cond ((not (erwm--app-focused-p connection))
+               (erwm--end-insertion
+                connection "erwm: Emacs took the keyboard; nothing done"))
+              (read-function
+               (erwm--end-insertion connection nil)
+               (funcall read-function field))
+              ((and (erwm--insertion-field insertion)
+                    (not (equal field (erwm--insertion-field insertion))))
+               (erwm--end-insertion
+                connection "erwm: The text field changed; nothing replaced"))
+              (t (erwm--commit-text connection insertion)
+                 (erwm--end-insertion connection nil)))))))
+
+(defun erwm--current-field (insertion)
+  "Return the field river last described for INSERTION, as a plist.
+river sends byte offsets (zwp_input_method_v2.surrounding_text); the
+plist has character positions, as Lisp counts.  A field is a password
+when its purpose is password or pin, or its hint asks to hide or not
+to store the text (text-input-unstable-v3.xml)."
+  (pcase-let ((`(,text ,cursor ,anchor) (erwm--insertion-surrounding insertion))
+              (`(,hint . ,purpose) (erwm--insertion-content-type insertion)))
+    (list :text text
+          :cursor (and text (erwm--byte-to-char text cursor))
+          :anchor (and text (erwm--byte-to-char text anchor))
+          :password (and (or (memq purpose '(8 9))
+                             (and hint (/= 0 (logand hint #xc0))))
+                         t))))
+
+(defun erwm--byte-to-char (text bytes)
+  "Return the character position in TEXT that is BYTES bytes of UTF-8 in."
+  (length (decode-coding-string
+           (substring (encode-coding-string text 'utf-8) 0 bytes) 'utf-8)))
 
 (defun erwm--on-input-method-unavailable (connection input-method)
   "Give up the insertion of INPUT-METHOD on CONNECTION.
@@ -3466,13 +3539,25 @@ river allows one input method per seat (InputRelay.newInputMethod)."
   "Give up the insertion on CONNECTION: no text field took it in time."
   (when (and (eq connection erwm--connection)
              (erwm--connection-insertion connection))
-    (erwm--end-insertion connection "erwm: No text field took the text")))
+    (erwm--end-insertion connection "erwm: No text field is active")))
 
 (defun erwm--commit-text (connection insertion)
-  "Send the text of INSERTION on CONNECTION, one commit for each piece."
-  (let ((input-method (erwm--insertion-input-method insertion)))
-    (dolist (piece (erwm--split-utf-8 (erwm--insertion-text insertion)
-                                      erwm--commit-bytes))
+  "Send the text of INSERTION on CONNECTION, one commit for each piece.
+When INSERTION replaces a field without a selection, the first commit
+also deletes the field's text around the cursor.  A selection is left
+to the app: a commit takes its place as typed text does."
+  (let ((input-method (erwm--insertion-input-method insertion))
+        (field (erwm--insertion-field insertion)))
+    (when (and (plist-get field :text)
+               (eql (plist-get field :cursor) (plist-get field :anchor)))
+      (let ((text (plist-get field :text))
+            (cursor (plist-get field :cursor)))
+        (erwm--send connection input-method 'delete-surrounding-text
+                    (string-bytes (substring text 0 cursor))
+                    (string-bytes (substring text cursor)))))
+    (dolist (piece (or (erwm--split-utf-8 (erwm--insertion-text insertion)
+                                          erwm--commit-bytes)
+                       (list "")))
       (erwm--send connection input-method 'commit-string piece)
       (erwm--send connection input-method 'commit
                   (erwm--insertion-done-count insertion)))))
@@ -3495,14 +3580,17 @@ Unicode text, and more for raw bytes, so a piece is never too long."
 
 (defun erwm--end-insertion (connection problem)
   "Destroy the input method of the insertion on CONNECTION and forget it.
-Say PROBLEM in the echo area when it is non-nil."
+Say PROBLEM in the echo area when it is non-nil, and give it to the
+insertion's done function."
   (let ((insertion (erwm--connection-insertion connection)))
     (cancel-timer (erwm--insertion-timer insertion))
     (when-let* ((input-method (erwm--insertion-input-method insertion)))
       (erwm--send connection input-method 'destroy))
     (setf (erwm--connection-insertion connection) nil)
     (when problem
-      (message "%s" problem))))
+      (message "%s" problem))
+    (when-let* ((done-function (erwm--insertion-done-function insertion)))
+      (funcall done-function problem))))
 
 ;;;; Commands
 

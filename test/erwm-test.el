@@ -3526,7 +3526,8 @@ FOCUSED is the window erwm gave the keys, by default an app."
 
 (defun erwm-test--run-insertion (text events &optional connection)
   "Feed EVENTS to the input method 60 of an insertion of TEXT.
-EVENTS are listener functions, called with the connection and 60.
+TEXT may also be an `erwm--insertion'.  EVENTS are listener
+functions, called with the connection and 60.
 Return (SENT MESSAGES INSERTION-LEFT TIMER-LEFT): requests in order,
 messages, the insertion still waiting, if any, and whether its timer
 still runs."
@@ -3535,7 +3536,12 @@ still runs."
          (messages nil)
          (timer (run-at-time 60 nil #'ignore)))
     (setf (erwm--connection-insertion connection)
-          (erwm--insertion-create :text text :input-method 60 :timer timer))
+          (if (erwm--insertion-p text)
+              (progn (setf (erwm--insertion-input-method text) 60
+                           (erwm--insertion-timer text) timer)
+                     text)
+            (erwm--insertion-create :text text :input-method 60
+                                    :timer timer)))
     (erwm-test--with-stub-send sent
       (erwm-test--with-messages messages
         (dolist (event events)
@@ -3585,7 +3591,7 @@ still runs."
                  (erwm-test--insertion-connection (erwm--window-create)))))
     (should (equal (car result) '((60 destroy))))
     (should (equal (nth 1 result)
-                   '("erwm: Emacs took the keyboard; nothing inserted")))
+                   '("erwm: Emacs took the keyboard; nothing done")))
     (should-not (nth 2 result))))
 
 (ert-deftest erwm-test-insertion-unavailable-and-timeout ()
@@ -3602,7 +3608,7 @@ still runs."
                           (erwm--give-up-insertion connection)))
                   erwm--connection)))
     (should (equal (car result) '((60 destroy))))
-    (should (equal (nth 1 result) '("erwm: No text field took the text"))))
+    (should (equal (nth 1 result) '("erwm: No text field is active"))))
   (let* ((erwm--connection nil)
          (result (erwm-test--run-insertion
                   "hello"
@@ -3621,6 +3627,100 @@ still runs."
       (erwm--on-wl-seat connection 7 12)
       (erwm--on-seat-capabilities connection 101 3))
     (should (equal (mapcar #'cadr sent) '(bind)))))
+
+(defun erwm-test--field-events (text cursor anchor &optional hint purpose)
+  "Return events that show the active field TEXT, then done.
+CURSOR and ANCHOR are bytes; HINT and PURPOSE default to 0."
+  (list #'erwm--on-input-method-activate
+        (lambda (connection id)
+          (erwm--on-input-method-surrounding-text connection id
+                                                  text cursor anchor))
+        (lambda (connection id)
+          (erwm--on-input-method-content-type connection id
+                                              (or hint 0) (or purpose 0)))
+        #'erwm--on-input-method-done))
+
+(defun erwm-test--read-field (events)
+  "Return the field a read gets from EVENTS, and the requests sent."
+  (let* ((field 'none)
+         (result (erwm-test--run-insertion
+                  (erwm--insertion-create
+                   :read-function (lambda (read) (setq field read)))
+                  events)))
+    (list field (car result))))
+
+(ert-deftest erwm-test-read-text-field ()
+  "A read gets the field in characters, then the input method goes."
+  (should (equal (erwm-test--read-field
+                  (erwm-test--field-events "café x" 6 3))
+                 '((:text "café x" :cursor 5 :anchor 3 :password nil)
+                   ((60 destroy)))))
+  (should (equal (car (erwm-test--read-field
+                       (list #'erwm--on-input-method-activate
+                             #'erwm--on-input-method-done)))
+                 '(:text nil :cursor nil :anchor nil :password nil))))
+
+(ert-deftest erwm-test-read-text-field-password ()
+  "A password or pin purpose, or a hide or sensitive hint, is a password."
+  (dolist (type '((0 . 8) (0 . 9) (#x40 . 0) (#x80 . 0)))
+    (should (eq (plist-get (car (erwm-test--read-field
+                                 (erwm-test--field-events
+                                  "x" 1 1 (car type) (cdr type))))
+                           :password)
+                t)))
+  (should-not (plist-get (car (erwm-test--read-field
+                               (erwm-test--field-events "x" 1 1 #x3f 7)))
+                         :password)))
+
+(defun erwm-test--replace (text field events)
+  "Replace FIELD with TEXT through EVENTS.
+Return (SENT PROBLEMS): the requests and what the done function got."
+  (let* ((problems nil)
+         (result (erwm-test--run-insertion
+                  (erwm--insertion-create
+                   :text text :field field
+                   :done-function (lambda (problem) (push problem problems)))
+                  events)))
+    (list (car result) problems)))
+
+(ert-deftest erwm-test-replace-whole-field ()
+  "Without a selection the field's text goes before the new text comes."
+  (should (equal (erwm-test--replace
+                  "new" '(:text "café x" :cursor 5 :anchor 5 :password nil)
+                  (erwm-test--field-events "café x" 6 6))
+                 '(((60 delete-surrounding-text 6 1)
+                    (60 commit-string "new")
+                    (60 commit 1)
+                    (60 destroy))
+                   (nil))))
+  (should (equal (car (erwm-test--replace
+                       "" '(:text "ab" :cursor 0 :anchor 0 :password nil)
+                       (erwm-test--field-events "ab" 0 0)))
+                 '((60 delete-surrounding-text 0 2)
+                   (60 commit-string "")
+                   (60 commit 1)
+                   (60 destroy)))))
+
+(ert-deftest erwm-test-replace-selection ()
+  "A selection is left to the commit, which takes its place."
+  (should (equal (car (erwm-test--replace
+                       "new" '(:text "café x" :cursor 5 :anchor 3 :password nil)
+                       (erwm-test--field-events "café x" 6 3)))
+                 '((60 commit-string "new") (60 commit 1) (60 destroy))))
+  (should (equal (car (erwm-test--replace
+                       "new" '(:text nil :cursor nil :anchor nil :password nil)
+                       (list #'erwm--on-input-method-activate
+                             #'erwm--on-input-method-done)))
+                 '((60 commit-string "new") (60 commit 1) (60 destroy)))))
+
+(ert-deftest erwm-test-replace-changed-field ()
+  "A field that changed since the read is left as it is."
+  (let ((inhibit-message t))
+    (should (equal (erwm-test--replace
+                    "new" '(:text "café x" :cursor 5 :anchor 5 :password nil)
+                    (erwm-test--field-events "café y" 6 6))
+                   '(((60 destroy))
+                     ("erwm: The text field changed; nothing replaced"))))))
 
 (provide 'erwm-test)
 ;;; erwm-test.el ends here
