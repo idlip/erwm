@@ -965,27 +965,42 @@ app buffer.  rau also shows its new buffers with `display-buffer'."
 
 (defun erwm--new-app-action (window)
   "Return the `display-buffer' action for the new app WINDOW.
-An app with a parent, such as a dialog, or with a fixed size floats
-\(`erwm-display-buffer-floating'), as in EXWM
-\(exwm-manage--manage-window), rau (rau-be.el) and niri
-\(Floating-Windows.md in its wiki).  Any other app takes the selected
+An app with a parent, such as a dialog, or with a fixed height floats
+\(`erwm-display-buffer-floating'), as in EWM (compute_open_floating in
+its compositor.rs), EXWM (exwm-manage--manage-window), rau (rau-be.el)
+and niri (Floating-Windows.md in its wiki); so does an app in
+`erwm-floating-apps', such as a portal's dialog, which EWM floats too
+and which comes with no parent.  Any other app takes the selected
 window.  This is only the ACTION argument, so a `display-buffer-alist'
 rule still decides first, for any app."
-  (if (or (erwm--window-parent window) (erwm--fixed-size window))
+  (if (or (erwm--window-parent window) (erwm--fixed-height window)
+          (erwm--floating-app-p window))
       `((erwm-display-buffer-floating display-buffer-same-window)
         (category . erwm-app)
-        (erwm-size . ,(erwm--fixed-size window)))
+        (erwm-size . ,(erwm--fixed-height window)))
     '((display-buffer-same-window) (category . erwm-app))))
 
-(defun erwm--fixed-size (window)
-  "Return the (WIDTH . HEIGHT) of the app WINDOW when its size is fixed.
-Fixed means that its smallest and largest sizes are the same and not
-0, as EXWM checks (exwm--update-normal-hints).  Return nil otherwise."
+(defvar erwm-floating-apps)
+
+(defun erwm--floating-app-p (window)
+  "Return non-nil when the app WINDOW matches `erwm-floating-apps'.
+Each entry is matched as `erwm-app-match' matches, on WINDOW's buffer."
+  (seq-some (lambda (spec)
+              (funcall (apply #'erwm-app-match spec)
+                       (erwm--window-buffer window)))
+            erwm-floating-apps))
+
+(defun erwm--fixed-height (window)
+  "Return the (WIDTH . HEIGHT) of the app WINDOW when its height is fixed.
+Fixed means that its smallest and largest heights are the same and not
+0, as EWM checks (compute_open_floating); EXWM asks for both sides
+\(exwm--update-normal-hints).  WIDTH is its smallest width, or nil
+when it gave none, so the float takes its default width.  Return nil
+when the height is not fixed."
   (pcase (erwm--window-size-hint window)
-    (`(,min-width ,min-height ,max-width ,max-height)
-     (and (> min-width 0) (> min-height 0)
-          (= min-width max-width) (= min-height max-height)
-          (cons min-width min-height)))))
+    (`(,min-width ,min-height ,_max-width ,max-height)
+     (and (> min-height 0) (= min-height max-height)
+          (cons (and (> min-width 0) min-width) min-height)))))
 
 (defun erwm--own-frame-p (window)
   "Return non-nil when WINDOW is a frame of this Emacs.
@@ -3455,6 +3470,21 @@ desktop, as when erwm runs in a nested river.  Set this to nil when
 your login sets up the session itself.  A change takes effect at the
 next start of `erwm-mode'."
   :type 'boolean
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-floating-apps '((:app-id "xdg-desktop-portal-gtk")
+                                (:title "Picture-in-Picture"))
+  "Apps that float when they open, besides dialogs and fixed heights.
+Each entry is a plist for `erwm-app-match': an exact :app-id, an exact
+:title, or both.  A buffer name shows both, as \"TITLE - APP_ID\".  The
+default floats the dialogs of the GTK portal (file chooser, \"open
+with\", permission prompts), which come with no parent, as EWM floats
+all portal dialogs, and the picture-in-picture video of Firefox and
+its forks, as niri's default configuration does.  A
+`display-buffer-alist' rule still decides first.  A change applies to
+apps that open later."
+  :type '(repeat (plist :options ((:app-id string) (:title string))))
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
 

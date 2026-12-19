@@ -1308,6 +1308,38 @@ still decides first."
         (erwm-test--kill-app-buffers)
         (set-window-buffer (selected-window) old-buffer)))))
 
+(ert-deftest erwm-test-fixed-height-floats ()
+  "A fixed height floats, as in EWM, with the smallest width when the
+app gives one; a height that may change does not."
+  (cl-flet ((fixed (hint) (erwm--fixed-height
+                           (erwm--window-create :size-hint hint))))
+    (should (equal (fixed '(400 300 400 300)) '(400 . 300)))
+    (should (equal (fixed '(200 300 0 300)) '(200 . 300)))
+    (should (equal (fixed '(0 300 0 300)) '(nil . 300)))
+    (should-not (fixed '(400 300 800 600)))
+    (should-not (fixed '(0 0 0 0)))))
+
+(ert-deftest erwm-test-floating-apps ()
+  "An app in `erwm-floating-apps' floats with no parent or fixed size;
+by default the GTK portal's dialogs and picture-in-picture do."
+  (let ((erwm-floating-apps (eval (car (get 'erwm-floating-apps
+                                            'standard-value)))))
+    (pcase-dolist (`(,app-id ,title ,floats)
+                   '(("xdg-desktop-portal-gtk" "Open File" t)
+                     ("librewolf" "Picture-in-Picture" t)
+                     ("foot" "foot" nil)))
+      (let* ((buffer (generate-new-buffer "app"))
+             (window (erwm--window-create :app-id app-id :title title
+                                          :buffer buffer)))
+        (unwind-protect
+            (progn
+              (with-current-buffer buffer (setq erwm--app window))
+              (should (eq (and (erwm--floating-app-p window) t) floats))
+              (should (eq (eq (caar (erwm--new-app-action window))
+                              'erwm-display-buffer-floating)
+                          floats)))
+          (kill-buffer buffer))))))
+
 (ert-deftest erwm-test-app-match ()
   "`erwm-app-match' matches an app by its exact app id and title.
 It needs no regexp, ignores other buffers, takes a buffer name too,
