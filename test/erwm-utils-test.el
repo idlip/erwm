@@ -134,15 +134,6 @@ the annotation of Foot."
     (prog1 (list (buffer-string) (point) erwm-utils--edit-field)
       (kill-buffer))))
 
-(ert-deftest erwm-utils-test-edit-takes-field-or-selection ()
-  "No selection gives all text with point at the cursor; a selection gives it."
-  (let ((field '(:text "hello world" :cursor 5 :anchor 5 :password nil))
-        (selected '(:text "hello world" :cursor 11 :anchor 6 :password nil)))
-    (should (equal (erwm-utils-test--edit field) (list "hello world" 6 field)))
-    (cl-letf (((symbol-function 'erwm-utils--primary)
-               (lambda (part) (concat "<" part ">"))))
-      (should (equal (car (erwm-utils-test--edit selected)) "<world>")))))
-
 (ert-deftest erwm-utils-test-edit-refuses-password ()
   "A password field opens no buffer."
   (let ((buffers (buffer-list))
@@ -150,13 +141,45 @@ the annotation of Foot."
     (erwm-utils--edit-field '(:text "x" :cursor 1 :anchor 1 :password t))
     (should (equal (buffer-list) buffers))))
 
-(ert-deftest erwm-utils-test-primary-only-when-it-holds-the-part ()
-  "PRIMARY wins only when it holds the selected part the app sent."
+(ert-deftest erwm-utils-test-edit-takes-field-or-selection ()
+  "No selection gives all text with point at the cursor; a selection gives it."
+  (let ((field '(:text "hello world" :cursor 5 :anchor 5 :password nil))
+        (selected '(:text "hello world" :cursor 11 :anchor 6 :password nil)))
+    (cl-letf (((symbol-function 'erwm-utils--primary) #'ignore))
+      (should (equal (erwm-utils-test--edit field) (list "hello world" 6 field)))
+      (should (equal (erwm-utils-test--edit selected)
+                     (list "world" 1 selected))))))
+
+(defun erwm-utils-test--field-text (field primary)
+  "Return the edit text for FIELD when PRIMARY holds PRIMARY, or nil if read."
+  (let ((read nil))
+    (cl-letf (((symbol-function 'erwm-utils--primary)
+               (lambda () (setq read t) primary)))
+      (list (erwm-utils--field-text field) read))))
+
+(ert-deftest erwm-utils-test-field-text-uses-primary-only-when-safe ()
+  "PRIMARY serves a selection it holds, and a terminal that sends no text."
+  (let ((selected '(:text "a two b" :cursor 5 :anchor 2)))
+    (should (equal (erwm-utils-test--field-text selected "one two three")
+                   '("one two three" t)))
+    (should (equal (car (erwm-utils-test--field-text selected "four")) "two"))
+    (should (equal (car (erwm-utils-test--field-text selected nil)) "two")))
+  (should (equal (erwm-utils-test--field-text '(:text "ab" :cursor 1 :anchor 1)
+                                              "stale")
+                 '("ab" nil)))
+  (should (equal (car (erwm-utils-test--field-text '(:text nil) "ls -l"))
+                 "ls -l"))
+  (should (equal (car (erwm-utils-test--field-text '(:text nil) nil)) "")))
+
+(ert-deftest erwm-utils-test-primary-reads-wl-paste ()
+  "PRIMARY is wl-paste's output when it succeeds, else nil."
   (cl-letf (((symbol-function 'executable-find) (lambda (_) "/bin/x"))
             ((symbol-function 'call-process)
-             (lambda (&rest _) (insert "one two three") 0)))
-    (should (equal (erwm-utils--primary "two") "one two three"))
-    (should (equal (erwm-utils--primary "four") "four"))))
+             (lambda (&rest _) (insert "one two") 0)))
+    (should (equal (erwm-utils--primary) "one two")))
+  (cl-letf (((symbol-function 'executable-find) (lambda (_) "/bin/x"))
+            ((symbol-function 'call-process) (lambda (&rest _) 1)))
+    (should-not (erwm-utils--primary))))
 
 (ert-deftest erwm-utils-test-finish-keeps-text-that-failed ()
   "The buffer goes when the text went in and comes back when it did not."

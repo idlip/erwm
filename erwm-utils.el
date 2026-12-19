@@ -145,31 +145,38 @@
   (interactive)
   (erwm-read-text-field #'erwm-utils--edit-field))
 
-(defun erwm-utils--primary (part)
-  "Return the PRIMARY selection when it holds PART, else PART."
+(defun erwm-utils--primary ()
+  "Return the PRIMARY selection, or nil."
   (with-temp-buffer
     (let ((coding-system-for-read 'utf-8))
-      (if (and (executable-find "wl-paste")
-               (eq 0 (call-process "timeout" nil t nil "2" "wl-paste"
-                                   "--primary" "--no-newline"))
-               (string-search part (buffer-string)))
-          (buffer-string)
-        part))))
+      (and (executable-find "wl-paste")
+           (eq 0 (call-process "timeout" nil t nil "2" "wl-paste"
+                               "--primary" "--no-newline"))
+           (buffer-string)))))
+
+(defun erwm-utils--field-text (field)
+  "Return FIELD's selection, or all its text; PRIMARY when it holds more."
+  (let ((text (plist-get field :text))
+        (cursor (plist-get field :cursor))
+        (anchor (plist-get field :anchor)))
+    (cond ((null text) (or (erwm-utils--primary) ""))
+          ((= cursor anchor) text)
+          (t (let ((part (substring text (min cursor anchor)
+                                    (max cursor anchor)))
+                   (primary (erwm-utils--primary)))
+               (if (and primary (string-search part primary)) primary part))))))
 
 (defun erwm-utils--edit-field (field)
-  "Show FIELD's selection, or all its text, in a new edit buffer."
-  (let* ((text (or (plist-get field :text) ""))
-         (cursor (or (plist-get field :cursor) 0))
-         (anchor (or (plist-get field :anchor) 0))
-         (selected (/= cursor anchor)))
+  "Show FIELD's selection, or all its text, in a new edit buffer.
+A terminal sends no text, so its buffer starts with PRIMARY."
+  (let ((cursor (plist-get field :cursor)))
     (if (plist-get field :password)
         (message "erwm-utils: Password fields are not edited")
       (pop-to-buffer (generate-new-buffer "*erwm-edit*"))
-      (insert (if selected
-                  (erwm-utils--primary (substring text (min cursor anchor)
-                                                  (max cursor anchor)))
-                text))
-      (goto-char (if selected (point-min) (1+ cursor)))
+      (insert (erwm-utils--field-text field))
+      (goto-char (if (and cursor (= cursor (plist-get field :anchor)))
+                     (1+ cursor)
+                   (point-min)))
       (text-mode)
       (erwm-utils-edit-mode)
       (setq erwm-utils--edit-field field))))
