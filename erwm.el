@@ -61,6 +61,267 @@
 (require 'cl-lib)
 (require 'erwm-protocol)
 
+;;;; Options
+
+;; Every option of erwm and the keymap of `erwm-mode', in one place, so
+;; a section below reads an option without a forward declaration.
+;; The setter of `erwm-input-config' reads `erwm--connection', and a
+;; defcustom runs its setter when the file loads, so the variable
+;; comes first.
+
+(defvar erwm--connection nil
+  "The connection of the running erwm session, or nil.")
+
+(defgroup erwm nil
+  "Emacs as the window manager of the river compositor."
+  :group 'environment
+  :prefix "erwm-")
+
+(defvar-keymap erwm-mode-map
+  :doc "Keys of `erwm-mode'.
+Each key here reaches Emacs even while an app has the keyboard.")
+
+(defcustom erwm-emacs-keys '("C-x" "C-h" "M-x" "M-:" "M-&")
+  "Keys that reach Emacs from any app, with their usual Emacs meaning.
+Only the first key of each sequence counts: river sends it to Emacs,
+and Emacs reads the rest itself.  Bind erwm's own commands in
+`erwm-mode-map' instead.  A change takes effect at the next start of
+`erwm-mode'.  EXWM has the same option (exwm-input-prefix-keys), and
+so does reka (reka-intercept-prefixes)."
+  :type '(repeat key)
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-fullscreen-passthrough t
+  "Non-nil passes the keys of `erwm-emacs-keys' to a fullscreen app.
+Emacs then does not take those keys from the app.  The keys of
+`erwm-mode-map' still reach Emacs, and one that opens the minibuffer
+ends the fullscreen, so Emacs shows.  EXWM has the same option
+\(exwm-layout-fullscreen-release-keyboard)."
+  :type 'boolean
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-floating-move-events '(s-down-mouse-1)
+  "Mouse buttons that move a floating app while held down.
+Each is an Emacs mouse event with its modifiers, such as
+M-s-down-mouse-1 for Alt, Super and the left button.  river takes such
+a press everywhere, so neither Emacs nor the app under the pointer
+sees it.  EXWM has the same kind of option (exwm-input-move-event).
+A change takes effect at the next start of `erwm-mode'."
+  :type '(repeat symbol)
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-floating-resize-events '(s-down-mouse-3 M-s-down-mouse-1)
+  "Mouse buttons that resize a floating app while held down.
+The drag moves the float's corner nearest to the pointer, and the
+opposite corner stays.  The defaults are
+Super with the right button, and Super and Alt with the left button
+for a touchpad.  The events are as in `erwm-floating-move-events'.
+EXWM has the same kind of option (exwm-input-resize-event).  A change
+takes effect at the next start of `erwm-mode'."
+  :type '(repeat symbol)
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defface erwm-floating-border '((t :inherit child-frame-border))
+  "Face of the border around a floating app; only its background counts.
+It inherits `child-frame-border', so a theme that colours that border
+colours this one too.  When it has no background, erwm uses the
+foreground of `window-divider'."
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-floating-border-width 2
+  "Width of the border around a floating app, in logical pixels.
+0 draws none.  A change takes effect when a float is placed again."
+  :type 'natnum
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-output-config nil
+  "Settings of each monitor, as an alist of (OUTPUT . PLIST).
+OUTPUT is the connector name, such as \"eDP-1\", or \"MAKE MODEL
+SERIAL\", such as \"Dell U2722D ABC123\", which survives a move to
+another port.  PLIST may hold :scale, a number such as 1.5.  erwm
+applies it when the monitor appears; without it, see
+`erwm-output-guess-scale'.  Tools such as wlr-randr and kanshi still
+work.  EWM has an option of the same shape (ewm-output-config)."
+  :type '(alist :key-type (string :tag "Output")
+                :value-type (plist :options ((:scale number))))
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-input-config '((touchpad :tap t :natural-scroll t :dwt t))
+  "Settings of input devices, as an alist of (DEVICE . PLIST).
+DEVICE is a kind, keyboard, touchpad, mouse, touch or tablet, or the
+exact name river gives a device, such as \"TPPS/2 Elan TrackPoint\"; an
+entry for a name wins over the entry for its kind.  A setting left out
+keeps the device's default.  PLIST may hold:
+  :repeat-rate      keys per second, 0 for no repeat (keyboards)
+  :repeat-delay     milliseconds before a held key repeats (keyboards)
+  :scroll-factor    how far one scroll step goes, 1.0 by default
+  :tap              t to click by tapping (touchpads)
+  :tap-button-map   lrm or lmr: the buttons of 1, 2 and 3 finger taps
+  :drag             t to drag by tap and hold
+  :dwt              t to ignore the touchpad while typing
+  :natural-scroll   t to scroll the content, not the view
+  :left-handed      t to swap the buttons
+  :middle-emulation t to middle click with both buttons
+  :accel-speed      pointer speed from -1 (slow) to 1 (fast)
+  :accel-profile    flat or adaptive
+  :click-method     none, button-areas or clickfinger
+  :scroll-method    none, two-finger, edge or on-button-down
+These are libinput's settings; river says which a device supports.
+The default turns on tap to click, natural scrolling and no taps
+while typing for touchpads, as GNOME does.
+To change one entry and keep the others, write for example
+  (setopt erwm-input-config
+          (cons \\='(keyboard :repeat-rate 50) erwm-input-config))
+A change through `setopt' or Customize takes effect at once; a plain
+`setq' only when a device appears.  The keyboard layout comes from
+XKB_DEFAULT_LAYOUT and XKB_DEFAULT_OPTIONS where river starts, because
+river takes a keymap only as a file.  EWM has an option of the same
+shape (ewm-input-config)."
+  :type '(alist :key-type (choice (const keyboard) (const touchpad)
+                                  (const mouse) (const touch) (const tablet)
+                                  (string :tag "Device name"))
+                :value-type
+                (plist :options
+                       ((:repeat-rate natnum)
+                        (:repeat-delay natnum)
+                        (:scroll-factor number)
+                        (:tap boolean)
+                        (:tap-button-map (choice (const lrm) (const lmr)))
+                        (:drag boolean)
+                        (:dwt boolean)
+                        (:natural-scroll boolean)
+                        (:left-handed boolean)
+                        (:middle-emulation boolean)
+                        (:accel-speed (restricted-sexp
+                                       :match-alternatives (erwm--speed-p)))
+                        (:accel-profile (choice (const flat)
+                                                (const adaptive)))
+                        (:click-method (choice (const none)
+                                               (const button-areas)
+                                               (const clickfinger)))
+                        (:scroll-method (choice (const none)
+                                                (const two-finger)
+                                                (const edge)
+                                                (const on-button-down))))))
+  :set (lambda (symbol value)
+         (set-default-toplevel-value symbol value)
+         (when erwm--connection
+           (erwm--configure-input-devices erwm--connection)))
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-output-guess-scale t
+  "Non-nil gives a monitor with no :scale in `erwm-output-config' a guess.
+The guess follows the monitor's size and resolution, as niri and
+GNOME do (`erwm--guess-scale'); river itself starts every monitor at
+scale 1.  Set it to nil when kanshi or wlr-randr manage the monitors,
+so erwm never changes their scale."
+  :type 'boolean
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-clipboard t
+  "Non-nil keeps the kill ring and the Wayland clipboard in sync.
+Each text copied in an app lands in the kill ring, and each kill goes
+to the clipboard, whatever has the keyboard.  A password manager's
+entry is left out, and a cleared clipboard empties nothing.  For an
+image, use `yank-media', which reads the live clipboard.
+It needs wl-paste and wl-copy, best from wl-clipboard-rs.  Set it to
+nil when another tool syncs them.  A change takes effect at the next
+start of `erwm-mode'."
+  :type 'boolean
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-session-setup t
+  "Non-nil makes erwm set up the desktop session at start.
+erwm then gives D-Bus and systemd --user its display and desktop name,
+so portals, such as the one for screen sharing, and other services
+they start talk to erwm's river.  erwm sets XDG_CURRENT_DESKTOP to
+\"erwm:river:wlroots\" unless it is set.  With systemd, erwm also
+starts graphical-session.target, which portals and other session
+services wait for; it runs until Emacs exits.  When a graphical
+session runs already, erwm leaves it alone: it belongs to another
+desktop, as when erwm runs in a nested river.  Set this to nil when
+your login sets up the session itself.  A change takes effect at the
+next start of `erwm-mode'."
+  :type 'boolean
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-floating-apps '((:app-id "xdg-desktop-portal-gtk")
+                                (:app-id "zenity")
+                                (:title "Picture-in-Picture"))
+  "Apps that float when they open, besides dialogs and fixed heights.
+Each entry is a plist for `erwm-app-match': an exact :app-id, an exact
+:title, or both.  A buffer name shows both, as \"TITLE - APP_ID\".  The
+default floats the dialogs of the GTK portal (file chooser, \"open
+with\", permission prompts), which come with no parent, as EWM floats
+all portal dialogs; zenity, whose every window is a script's dialog,
+with the app id zenity; and the picture-in-picture video of Firefox
+and its forks, as niri's default configuration does.  A
+`display-buffer-alist' rule still decides first.  A change applies to
+apps that open later."
+  :type '(repeat (plist :options ((:app-id string) (:title string))))
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defvar-local erwm-screencast-blocked nil
+  "Non-nil keeps the app of this buffer out of a screencast.
+Set it with `erwm-screencast-block-toggle'.")
+
+(defcustom erwm-screencast-blocked-apps nil
+  "Apps that stay out of a screencast, as the list of plists they match.
+Each entry is a plist for `erwm-app-match', as in `erwm-floating-apps'.
+While the output that shows such an app is being shared, erwm hides
+the app, and shows it again afterwards.  river cannot black an app out
+in the capture alone, so the app also disappears from that monitor
+meanwhile; about one frame can show before it hides.  An app whose own
+window is shared cannot be hidden from it.  river counts the captures
+of portal screen sharing, not those of grim or wf-recorder."
+  :type '(repeat (plist :options ((:app-id string) (:title string))))
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-server t
+  "Non-nil starts the Emacs server when `erwm-mode' starts.
+The screen share chooser reaches Emacs through emacsclient, and so
+can any program in the session, as with EDITOR=emacsclient; EWM runs
+Emacs as a daemon for the same reason.  erwm starts it only in an erwm
+desktop, keeps a server this Emacs runs already, and stops at the end
+only a server it started.  A change takes effect at the next start of
+`erwm-mode'."
+  :type 'boolean
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-file-chooser t
+  "Non-nil makes Emacs answer the open and save dialogs of apps.
+An app that asks xdg-desktop-portal for a file then gets an Emacs
+prompt (`read-file-name') instead of a GTK dialog.  It needs the two
+files in etc/ (README, \"File chooser\") and an erwm desktop.  A change
+takes effect at the next start of `erwm-mode'."
+  :type 'boolean
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-app-decorations nil
+  "Non-nil lets apps draw their own title bars and borders.
+By default erwm asks each new app to draw none, and river draws none
+either, so an app shows only its content, as an Emacs window does.  An
+app that can only decorate itself keeps its decorations.  A change
+takes effect for windows that open after it."
+  :type 'boolean
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
 ;;;; Wayland wire format
 
 ;; Turns messages into bytes and back.  Every type, the header and the
@@ -729,9 +990,6 @@ return as soon as data comes: Info node `(elisp)Accepting Output'."
 (defconst erwm--answer-seconds 5
   "Seconds erwm waits for river at start and stop before it gives up.")
 
-(defvar erwm--connection nil
-  "The connection of the running erwm session, or nil.")
-
 (defvar erwm--manage-functions (list #'erwm--manage-frames
                                      #'erwm--manage-apps
                                      #'erwm--manage-placement
@@ -967,9 +1225,6 @@ Only fullscreen (4, river_window_v1.capabilities): erwm ignores
 maximize, minimize and the window menu, so apps should not offer
 buttons for them.")
 
-;; Defined in the Commands section, with the user's options.
-(defvar erwm-app-decorations)
-
 (defun erwm--tell-window (connection window)
   "Tell the new WINDOW on CONNECTION once what erwm supports.
 river tells every window that all capabilities work unless the window
@@ -1016,8 +1271,6 @@ rule still decides first, for any app."
         (category . erwm-app)
         (erwm-size . ,(erwm--fixed-height window)))
     '((display-buffer-same-window) (category . erwm-app))))
-
-(defvar erwm-floating-apps)
 
 (defun erwm--app-in-list-p (window specs)
   "Return non-nil when the app WINDOW matches an entry of SPECS.
@@ -1303,9 +1556,6 @@ sequence (`erwm--manage-focus').  EXWM focuses a new float too
       (erwm--set-floating-border connection window)
       (when new
         (select-window (frame-selected-window frame))))))
-
-;; Defined in the Commands section, with the user's options.
-(defvar erwm-floating-border-width)
 
 (defun erwm--set-floating-border (connection window)
   "Draw a border around the floating frame WINDOW on CONNECTION.
@@ -1975,9 +2225,6 @@ them non-exclusively."
 ;; (Window.capture_scene).  niri blanks a window in the capture alone;
 ;; river has no such request, so the user loses sight of it too.
 
-;; Defined in the Commands section, with the user's options.
-(defvar erwm-screencast-blocked-apps)
-
 (defun erwm--on-output-captures (connection id count)
   "Store the COUNT of screen captures of the output ID on CONNECTION."
   (setf (erwm--output-captures (gethash id (erwm--connection-outputs
@@ -2023,10 +2270,6 @@ output is the one that matters."
 ;; appears.  The protocol is wlr-output-management-unstable-v1.xml in
 ;; protocol/.  EWM has the same option (ewm-output-config).  Uses:
 ;; Connection.
-
-;; Defined in the Commands section, with the user's options.
-(defvar erwm-output-config)
-(defvar erwm-output-guess-scale)
 
 (cl-defstruct (erwm--head (:constructor erwm--head-create)
                           (:copier nil))
@@ -2249,9 +2492,6 @@ when a monitor came or went meanwhile; the next done event retries."
 ;; (InputDevice.zig).  river never announces virtual devices, such as
 ;; wtype's keyboard (InputManager.zig).  EWM's option has the same shape
 ;; (ewm-input-config); rau and reka set no input options.
-
-;; Defined in the Commands section, with the user's options.
-(defvar erwm-input-config)
 
 (cl-defstruct (erwm--input-device (:constructor erwm--input-device-create)
                                   (:copier nil))
@@ -2561,9 +2801,6 @@ object after this event, a destructor (delete_id follows)."
 ;; clipboard.  wl-clipboard-rs is best: it marks a password manager's
 ;; entry sensitive (wl-paste --help).
 
-;; Defined in the Commands section, with the user's options.
-(defvar erwm-clipboard)
-
 (defconst erwm--clipboard-script
   "if [ \"$CLIPBOARD_STATE\" = data ]; then base64 -w0; echo
 else cat >/dev/null; fi"
@@ -2673,9 +2910,6 @@ this Emacs alone could set the clipboard only with focus
 ;; session that runs already alone, as niri-session refuses to start a
 ;; second niri: such a session belongs to another desktop, for example
 ;; the one around a nested river.
-
-;; Defined in the Commands section, with the user's options.
-(defvar erwm-session-setup)
 
 (declare-function dbus-setenv "dbus" (bus variable value))
 (declare-function dbus-list-known-names "dbus" (bus))
@@ -2830,8 +3064,6 @@ tries slurp, wmenu, wofi, rofi, bemenu, mew and fuzzel
 ;; The chooser needs the Emacs server; EWM runs Emacs as a daemon
 ;; (emacs --fg-daemon in its nix/service.nix), erwm starts the server.
 
-;; Defined in the Commands section, with the user's options.
-(defvar erwm-server)
 (defvar server-process)
 (declare-function server-running-p "server" (&optional name))
 (declare-function server-start "server" (&optional leave-dead inhibit-prompt))
@@ -2878,9 +3110,6 @@ screen share chooser reach that Emacs"))
 ;; takes (G_MAXINT in its file-chooser.c), so every way out of the
 ;; prompt must still reply.  termfilechooser plays the same part with
 ;; a terminal file manager.  Uses: Session setup.
-
-;; Defined in the Commands section, with the user's options.
-(defvar erwm-file-chooser)
 
 (declare-function dbus-register-service "dbus" (bus service &rest flags))
 (declare-function dbus-unregister-service "dbus" (bus service))
@@ -3055,11 +3284,6 @@ from a timer, as a quit, so its request answers 1 (cancelled)."
 ;; keys the same way (rau-bind-keys in rau.el), and EXWM grabs its
 ;; global prefix keys from X (exwm-input--grab-global-prefix-keys).
 ;; Uses: Outputs and frames.
-
-;; Defined in the Commands section, with the user's options.
-(defvar erwm-mode-map)
-(defvar erwm-emacs-keys)
-(defvar erwm-fullscreen-passthrough)
 
 (defconst erwm--modifier-bits '((shift . 1) (control . 4) (meta . 8)
                                 (super . 64))
@@ -3327,10 +3551,6 @@ prefix argument."
 ;; bindings live in the key binding table, so they are enabled, turned
 ;; off while locked and destroyed with their seat as keys are.
 ;; Uses: Global keys.
-
-;; Defined in the Commands section, with the user's options.
-(defvar erwm-floating-move-events)
-(defvar erwm-floating-resize-events)
 
 (defconst erwm--buttons '((mouse-1 . #x110) (mouse-2 . #x112)
                           (mouse-3 . #x111))
@@ -3896,74 +4116,6 @@ selected window (`erwm--focus-target'), so BUFFER must show there:
 ;; erwm changes nothing.  The mode's hook is the place to start
 ;; background programs with the session.  Uses: Window management.
 
-(defgroup erwm nil
-  "Emacs as the window manager of the river compositor."
-  :group 'environment
-  :prefix "erwm-")
-
-(defvar-keymap erwm-mode-map
-  :doc "Keys of `erwm-mode'.
-Each key here reaches Emacs even while an app has the keyboard.")
-
-(defcustom erwm-emacs-keys '("C-x" "C-h" "M-x" "M-:" "M-&")
-  "Keys that reach Emacs from any app, with their usual Emacs meaning.
-Only the first key of each sequence counts: river sends it to Emacs,
-and Emacs reads the rest itself.  Bind erwm's own commands in
-`erwm-mode-map' instead.  A change takes effect at the next start of
-`erwm-mode'.  EXWM has the same option (exwm-input-prefix-keys), and
-so does reka (reka-intercept-prefixes)."
-  :type '(repeat key)
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
-
-(defcustom erwm-fullscreen-passthrough t
-  "Non-nil passes the keys of `erwm-emacs-keys' to a fullscreen app.
-Emacs then does not take those keys from the app.  The keys of
-`erwm-mode-map' still reach Emacs, and one that opens the minibuffer
-ends the fullscreen, so Emacs shows.  EXWM has the same option
-\(exwm-layout-fullscreen-release-keyboard)."
-  :type 'boolean
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
-
-(defcustom erwm-floating-move-events '(s-down-mouse-1)
-  "Mouse buttons that move a floating app while held down.
-Each is an Emacs mouse event with its modifiers, such as
-M-s-down-mouse-1 for Alt, Super and the left button.  river takes such
-a press everywhere, so neither Emacs nor the app under the pointer
-sees it.  EXWM has the same kind of option (exwm-input-move-event).
-A change takes effect at the next start of `erwm-mode'."
-  :type '(repeat symbol)
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
-
-(defcustom erwm-floating-resize-events '(s-down-mouse-3 M-s-down-mouse-1)
-  "Mouse buttons that resize a floating app while held down.
-The drag moves the float's corner nearest to the pointer, and the
-opposite corner stays.  The defaults are
-Super with the right button, and Super and Alt with the left button
-for a touchpad.  The events are as in `erwm-floating-move-events'.
-EXWM has the same kind of option (exwm-input-resize-event).  A change
-takes effect at the next start of `erwm-mode'."
-  :type '(repeat symbol)
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
-
-(defface erwm-floating-border '((t :inherit child-frame-border))
-  "Face of the border around a floating app; only its background counts.
-It inherits `child-frame-border', so a theme that colours that border
-colours this one too.  When it has no background, erwm uses the
-foreground of `window-divider'."
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
-
-(defcustom erwm-floating-border-width 2
-  "Width of the border around a floating app, in logical pixels.
-0 draws none.  A change takes effect when a float is placed again."
-  :type 'natnum
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
-
 ;;;###autoload
 (defun erwm-output-set-scale (output scale)
   "Set the scale of the monitor OUTPUT to SCALE now.
@@ -3996,156 +4148,6 @@ Signal a user error when erwm does not run."
            when (erwm--head-enabled head)
            collect (cons (erwm--head-name head) head)))
 
-(defcustom erwm-output-config nil
-  "Settings of each monitor, as an alist of (OUTPUT . PLIST).
-OUTPUT is the connector name, such as \"eDP-1\", or \"MAKE MODEL
-SERIAL\", such as \"Dell U2722D ABC123\", which survives a move to
-another port.  PLIST may hold :scale, a number such as 1.5.  erwm
-applies it when the monitor appears; without it, see
-`erwm-output-guess-scale'.  Tools such as wlr-randr and kanshi still
-work.  EWM has an option of the same shape (ewm-output-config)."
-  :type '(alist :key-type (string :tag "Output")
-                :value-type (plist :options ((:scale number))))
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
-
-(defcustom erwm-input-config '((touchpad :tap t :natural-scroll t :dwt t))
-  "Settings of input devices, as an alist of (DEVICE . PLIST).
-DEVICE is a kind, keyboard, touchpad, mouse, touch or tablet, or the
-exact name river gives a device, such as \"TPPS/2 Elan TrackPoint\"; an
-entry for a name wins over the entry for its kind.  A setting left out
-keeps the device's default.  PLIST may hold:
-  :repeat-rate      keys per second, 0 for no repeat (keyboards)
-  :repeat-delay     milliseconds before a held key repeats (keyboards)
-  :scroll-factor    how far one scroll step goes, 1.0 by default
-  :tap              t to click by tapping (touchpads)
-  :tap-button-map   lrm or lmr: the buttons of 1, 2 and 3 finger taps
-  :drag             t to drag by tap and hold
-  :dwt              t to ignore the touchpad while typing
-  :natural-scroll   t to scroll the content, not the view
-  :left-handed      t to swap the buttons
-  :middle-emulation t to middle click with both buttons
-  :accel-speed      pointer speed from -1 (slow) to 1 (fast)
-  :accel-profile    flat or adaptive
-  :click-method     none, button-areas or clickfinger
-  :scroll-method    none, two-finger, edge or on-button-down
-These are libinput's settings; river says which a device supports.
-The default turns on tap to click, natural scrolling and no taps
-while typing for touchpads, as GNOME does.
-To change one entry and keep the others, write for example
-  (setopt erwm-input-config
-          (cons \\='(keyboard :repeat-rate 50) erwm-input-config))
-A change through `setopt' or Customize takes effect at once; a plain
-`setq' only when a device appears.  The keyboard layout comes from
-XKB_DEFAULT_LAYOUT and XKB_DEFAULT_OPTIONS where river starts, because
-river takes a keymap only as a file.  EWM has an option of the same
-shape (ewm-input-config)."
-  :type '(alist :key-type (choice (const keyboard) (const touchpad)
-                                  (const mouse) (const touch) (const tablet)
-                                  (string :tag "Device name"))
-                :value-type
-                (plist :options
-                       ((:repeat-rate natnum)
-                        (:repeat-delay natnum)
-                        (:scroll-factor number)
-                        (:tap boolean)
-                        (:tap-button-map (choice (const lrm) (const lmr)))
-                        (:drag boolean)
-                        (:dwt boolean)
-                        (:natural-scroll boolean)
-                        (:left-handed boolean)
-                        (:middle-emulation boolean)
-                        (:accel-speed (restricted-sexp
-                                       :match-alternatives (erwm--speed-p)))
-                        (:accel-profile (choice (const flat)
-                                                (const adaptive)))
-                        (:click-method (choice (const none)
-                                               (const button-areas)
-                                               (const clickfinger)))
-                        (:scroll-method (choice (const none)
-                                                (const two-finger)
-                                                (const edge)
-                                                (const on-button-down))))))
-  :set (lambda (symbol value)
-         (set-default-toplevel-value symbol value)
-         (when erwm--connection
-           (erwm--configure-input-devices erwm--connection)))
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
-
-(defcustom erwm-output-guess-scale t
-  "Non-nil gives a monitor with no :scale in `erwm-output-config' a guess.
-The guess follows the monitor's size and resolution, as niri and
-GNOME do (`erwm--guess-scale'); river itself starts every monitor at
-scale 1.  Set it to nil when kanshi or wlr-randr manage the monitors,
-so erwm never changes their scale."
-  :type 'boolean
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
-
-(defcustom erwm-clipboard t
-  "Non-nil keeps the kill ring and the Wayland clipboard in sync.
-Each text copied in an app lands in the kill ring, and each kill goes
-to the clipboard, whatever has the keyboard.  A password manager's
-entry is left out, and a cleared clipboard empties nothing.  For an
-image, use `yank-media', which reads the live clipboard.
-It needs wl-paste and wl-copy, best from wl-clipboard-rs.  Set it to
-nil when another tool syncs them.  A change takes effect at the next
-start of `erwm-mode'."
-  :type 'boolean
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
-
-(defcustom erwm-session-setup t
-  "Non-nil makes erwm set up the desktop session at start.
-erwm then gives D-Bus and systemd --user its display and desktop name,
-so portals, such as the one for screen sharing, and other services
-they start talk to erwm's river.  erwm sets XDG_CURRENT_DESKTOP to
-\"erwm:river:wlroots\" unless it is set.  With systemd, erwm also
-starts graphical-session.target, which portals and other session
-services wait for; it runs until Emacs exits.  When a graphical
-session runs already, erwm leaves it alone: it belongs to another
-desktop, as when erwm runs in a nested river.  Set this to nil when
-your login sets up the session itself.  A change takes effect at the
-next start of `erwm-mode'."
-  :type 'boolean
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
-
-(defcustom erwm-floating-apps '((:app-id "xdg-desktop-portal-gtk")
-                                (:app-id "zenity")
-                                (:title "Picture-in-Picture"))
-  "Apps that float when they open, besides dialogs and fixed heights.
-Each entry is a plist for `erwm-app-match': an exact :app-id, an exact
-:title, or both.  A buffer name shows both, as \"TITLE - APP_ID\".  The
-default floats the dialogs of the GTK portal (file chooser, \"open
-with\", permission prompts), which come with no parent, as EWM floats
-all portal dialogs; zenity, whose every window is a script's dialog,
-with the app id zenity; and the picture-in-picture video of Firefox
-and its forks, as niri's default configuration does.  A
-`display-buffer-alist' rule still decides first.  A change applies to
-apps that open later."
-  :type '(repeat (plist :options ((:app-id string) (:title string))))
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
-
-(defvar-local erwm-screencast-blocked nil
-  "Non-nil keeps the app of this buffer out of a screencast.
-Set it with `erwm-screencast-block-toggle'.")
-
-(defcustom erwm-screencast-blocked-apps nil
-  "Apps that stay out of a screencast, as the list of plists they match.
-Each entry is a plist for `erwm-app-match', as in `erwm-floating-apps'.
-While the output that shows such an app is being shared, erwm hides
-the app, and shows it again afterwards.  river cannot black an app out
-in the capture alone, so the app also disappears from that monitor
-meanwhile; about one frame can show before it hides.  An app whose own
-window is shared cannot be hidden from it.  river counts the captures
-of portal screen sharing, not those of grim or wf-recorder."
-  :type '(repeat (plist :options ((:app-id string) (:title string))))
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
-
 (defun erwm-screencast-block-toggle ()
   "Toggle whether the app of the current buffer stays out of a screencast."
   (interactive)
@@ -4157,38 +4159,6 @@ of portal screen sharing, not those of grim or wf-recorder."
   (when erwm--connection
     (erwm--send erwm--connection (erwm--connection-manager erwm--connection)
                 'manage-dirty)))
-
-(defcustom erwm-server t
-  "Non-nil starts the Emacs server when `erwm-mode' starts.
-The screen share chooser reaches Emacs through emacsclient, and so
-can any program in the session, as with EDITOR=emacsclient; EWM runs
-Emacs as a daemon for the same reason.  erwm starts it only in an erwm
-desktop, keeps a server this Emacs runs already, and stops at the end
-only a server it started.  A change takes effect at the next start of
-`erwm-mode'."
-  :type 'boolean
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
-
-(defcustom erwm-file-chooser t
-  "Non-nil makes Emacs answer the open and save dialogs of apps.
-An app that asks xdg-desktop-portal for a file then gets an Emacs
-prompt (`read-file-name') instead of a GTK dialog.  It needs the two
-files in etc/ (README, \"File chooser\") and an erwm desktop.  A change
-takes effect at the next start of `erwm-mode'."
-  :type 'boolean
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
-
-(defcustom erwm-app-decorations nil
-  "Non-nil lets apps draw their own title bars and borders.
-By default erwm asks each new app to draw none, and river draws none
-either, so an app shows only its content, as an Emacs window does.  An
-app that can only decorate itself keeps its decorations.  A change
-takes effect for windows that open after it."
-  :type 'boolean
-  :group 'erwm
-  :package-version '(erwm . "0.1.0"))
 
 (defconst erwm--floating-frame-parameters
   '((minibuffer . nil) (unsplittable . t) (tab-bar-lines . 0)
