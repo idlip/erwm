@@ -2837,12 +2837,20 @@ Without wl-paste and wl-copy it says so, and erwm runs without it."
 
 (defun erwm--clipboard-filter (process chunk)
   "Add each clipboard entry that PROCESS reports in CHUNK to the kill ring.
-A line may come in pieces, so the rest waits in a process property."
-  (let ((lines (split-string (concat (process-get process 'pending) chunk)
-                             "\n")))
-    (process-put process 'pending (car (last lines)))
-    (dolist (line (butlast lines))
-      (erwm--clipboard-add (base64-decode-string line)))))
+A line may come in pieces.  The pieces wait in a process property and
+are joined once the newline comes, so a large copy costs time in
+proportion to its size: joining at each chunk took 6.6 s for 8 MB."
+  (let ((start 0))
+    (while-let ((end (string-search "\n" chunk start)))
+      (erwm--clipboard-add
+       (base64-decode-string
+        (apply #'concat (nreverse (cons (substring chunk start end)
+                                        (process-get process 'pending))))))
+      (process-put process 'pending nil)
+      (setq start (1+ end)))
+    (when (< start (length chunk))
+      (process-put process 'pending (cons (substring chunk start)
+                                          (process-get process 'pending))))))
 
 (defun erwm--clipboard-add (data)
   "Put DATA, UTF-8 text from the clipboard, at the front of the kill ring.

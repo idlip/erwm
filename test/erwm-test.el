@@ -2166,7 +2166,8 @@ repeat of the front are left out.  The text never goes back out."
          (line (erwm-test--clipboard-line "héllo\nworld")))
     (unwind-protect
         (progn
-          (erwm--clipboard-filter process (substring line 0 6))
+          (erwm--clipboard-filter process (substring line 0 3))
+          (erwm--clipboard-filter process (substring line 3 6))
           (should-not kill-ring)
           (erwm--clipboard-filter process (substring line 6))
           (should (equal kill-ring '("héllo\nworld")))
