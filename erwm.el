@@ -4226,7 +4226,11 @@ around its window: no bars, fringes or mode line
 \(`erwm--floating-frame-parameters', `erwm--floating-window-parameters'),
 so a floating app looks like the app alone.  Its window is dedicated
 to BUFFER, so the frame goes away with BUFFER, as when the app closes.
-EXWM makes its floating frames the same way
+Burying BUFFER, as `quit-window' and `bury-buffer' do, deletes the
+frame too.  By default they would iconify it
+\(`frame-auto-hide-function', called from window.el), but erwm
+ignores the minimize request that follows, so the frame would stay on
+screen.  EXWM makes its floating frames the same way
 \(exwm-floating--set-floating).  `display-buffer-pop-up-frame' does
 the work, so other looks come from `pop-up-frame-alist' and a
 pop-up-frame-parameters entry, as for any frame that pops up; erwm's
@@ -4251,6 +4255,8 @@ the same way (ewm-display-buffer-floating)."
       (when frame
         (puthash token (cons frame nil)
                  (erwm--connection-frame-tokens connection))
+        (set-frame-parameter frame 'auto-hide-function
+                             (lambda () (delete-frame frame)))
         (set-frame-parameter frame 'erwm-floating
                              (erwm--floating-box
                               output (alist-get 'erwm-size alist)
