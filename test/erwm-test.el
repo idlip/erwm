@@ -1342,7 +1342,7 @@ by default the GTK portal's dialogs and picture-in-picture do."
                                             'standard-value)))))
     (pcase-dolist (`(,app-id ,title ,floats)
                    '(("xdg-desktop-portal-gtk" "Open File" t)
-                     ("org.gnome.Zenity" "Type your password" t)
+                     ("zenity" "Type your password" t)
                      ("librewolf" "Picture-in-Picture" t)
                      ("foot" "foot" nil)))
       (let* ((buffer (generate-new-buffer "app"))
