@@ -1243,7 +1243,8 @@ shows its buffer it is hidden, and it shows again when one does."
                         (lambda (&rest _) '(1 1 6 6))))
                (should (equal (erwm--app-box
                                (selected-window)
-                               (erwm--find-window connection #xff000003))
+                               (erwm--find-window connection #xff000003)
+                               (erwm--frame-scale (selected-frame)))
                               '(100 50 3 3)))))))
       (set-frame-parameter (selected-frame) 'title old-title)
       (erwm-test--kill-app-buffers)
@@ -4256,6 +4257,57 @@ The output has CAPTURES screen captures, none by default."
         (should-not (erwm--screencast-hidden-p connection window frame-window))
       (kill-buffer buffer))))
 
+(ert-deftest erwm-test-app-windows-pick-as-get-buffer-window ()
+  "The one walk over windows picks the window `get-buffer-window' picks:
+the selected one when it shows the app, else the first one found."
+  (let* ((app (erwm--window-create :id 1))
+         (buffer (generate-new-buffer "app"))
+         (old-buffer (window-buffer (selected-window))))
+    (with-current-buffer buffer
+      (setq erwm--app app))
+    (save-window-excursion
+      (unwind-protect
+          (let* ((top (selected-window))
+                 (middle (split-window top))
+                 (bottom (split-window middle)))
+            (set-window-buffer middle buffer)
+            (set-window-buffer bottom buffer)
+            (select-window bottom)
+            (should (eq (alist-get app (erwm--app-windows)) bottom))
+            (select-window top)
+            (should (eq (alist-get app (erwm--app-windows))
+                        (get-buffer-window buffer 'visible)))
+            (should (eq (alist-get app (erwm--app-windows)) middle))
+            (set-window-buffer middle old-buffer)
+            (set-window-buffer bottom old-buffer)
+            (should-not (erwm--app-windows)))
+        (kill-buffer buffer)))))
+
+(ert-deftest erwm-test-placement-uses-the-frame-scale ()
+  "The placement sequence turns Emacs pixels into river's at the frame's
+scale: edges 2 and 12 at scale 2 give a box 5 wide."
+  (pcase-let ((`(,connection ,window ,frame-window ,buffer)
+               (erwm-test--blocked-setup))
+              (placed nil))
+    (unwind-protect
+        (progn
+          (puthash 5 window (erwm--connection-windows connection))
+          (cl-letf (((symbol-function 'erwm--app-windows)
+                     (lambda () (list (cons window (selected-window)))))
+                    ((symbol-function 'erwm--shown-frame-window)
+                     (lambda (&rest _) frame-window))
+                    ((symbol-function 'frame-monitor-attribute)
+                     (lambda (attribute &rest _)
+                       (and (eq attribute 'scale-factor) 2)))
+                    ((symbol-function 'window-body-pixel-edges)
+                     (lambda (&rest _) '(2 2 12 12)))
+                    ((symbol-function 'erwm--show-app)
+                     (lambda (_connection _window _frame-window box)
+                       (setq placed box))))
+            (erwm--manage-placement connection))
+          (should (equal placed '(1 1 5 5))))
+      (kill-buffer buffer))))
+
 (ert-deftest erwm-test-placement-hides-a-blocked-app ()
   "The placement sequence hides a blocked app on a shared output."
   (pcase-let ((`(,connection ,window ,frame-window ,buffer)
@@ -4264,8 +4316,8 @@ The output has CAPTURES screen captures, none by default."
     (unwind-protect
         (let ((erwm-screencast-blocked-apps '((:app-id "app"))))
           (puthash 5 window (erwm--connection-windows connection))
-          (cl-letf (((symbol-function 'erwm--app-emacs-window)
-                     (lambda (_window) (selected-window)))
+          (cl-letf (((symbol-function 'erwm--app-windows)
+                     (lambda () (list (cons window (selected-window)))))
                     ((symbol-function 'erwm--shown-frame-window)
                      (lambda (&rest _) frame-window))
                     ((symbol-function 'erwm--hide-app)

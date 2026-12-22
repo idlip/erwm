@@ -1692,16 +1692,17 @@ are rendering state, so all may go in a manage sequence
 A move alone proposes no size: the app would have to answer it, and
 river may wait up to 100 ms for that (WindowManager.zig), so a drag
 would lag."
-  (let ((box (list x y width height))
-        (old (erwm--window-box window))
-        (connection (erwm--window-connection window))
-        (id (erwm--window-id window)))
-    (unless (equal box old)
-      (unless (equal (cddr box) (cddr old))
+  (pcase-let ((`(,old-x ,old-y ,old-width ,old-height)
+               (erwm--window-box window))
+              (connection (erwm--window-connection window))
+              (id (erwm--window-id window)))
+    (unless (and (eql x old-x) (eql y old-y)
+                 (eql width old-width) (eql height old-height))
+      (unless (and (eql width old-width) (eql height old-height))
         (erwm--send connection id 'propose-dimensions width height))
       (erwm--send connection (erwm--window-node-id window) 'set-position x y)
       (erwm--send connection id 'show)
-      (setf (erwm--window-box window) box))))
+      (setf (erwm--window-box window) (list x y width height)))))
 
 (defun erwm--window-node-id (window)
   "Return the river_node_v1 of WINDOW, which places it on screen.
@@ -1945,29 +1946,55 @@ river joins those that come before the sequence starts
 An app is hidden when no Emacs window on a frame that erwm shows
 displays its buffer.  A fullscreen app covers the output of that
 frame instead; when hidden it stays fullscreen in river, so showing
-it again needs no resize."
-  (maphash (lambda (_id window)
-             (when (erwm--window-buffer window)
-               (let* ((emacs-window (erwm--app-emacs-window window))
-                      (frame-window (and emacs-window
-                                         (erwm--shown-frame-window
-                                          connection
-                                          (window-frame emacs-window)))))
-                 (cond ((or (not frame-window)
-                            (erwm--screencast-hidden-p connection window
-                                                       frame-window))
-                        (erwm--hide-app connection window))
-                       ((erwm--fullscreen-app-p window emacs-window)
-                        (erwm--show-fullscreen
-                         connection window
-                         (erwm--output-under
-                          connection (erwm--window-box frame-window))))
-                       (t
-                        (erwm--leave-fullscreen connection window)
-                        (erwm--show-app connection window frame-window
-                                        (erwm--app-box emacs-window
-                                                       frame-window)))))))
-           (erwm--connection-windows connection)))
+it again needs no resize.  This runs in every manage sequence, so it
+walks the Emacs windows once (`erwm--app-windows') and asks each
+frame's scale once: both calls build lists, and their garbage was most
+of a sequence's."
+  (let ((shown (erwm--app-windows))
+        (scales nil))
+    (maphash
+     (lambda (_id window)
+       (when (erwm--window-buffer window)
+         (let* ((emacs-window (alist-get window shown))
+                (frame (and emacs-window (window-frame emacs-window)))
+                (frame-window (and frame (erwm--shown-frame-window
+                                          connection frame))))
+           (cond ((or (not frame-window)
+                      (erwm--screencast-hidden-p connection window
+                                                 frame-window))
+                  (erwm--hide-app connection window))
+                 ((erwm--fullscreen-app-p window emacs-window)
+                  (erwm--show-fullscreen
+                   connection window
+                   (erwm--output-under
+                    connection (erwm--window-box frame-window))))
+                 (t
+                  (erwm--leave-fullscreen connection window)
+                  (erwm--show-app
+                   connection window frame-window
+                   (erwm--app-box emacs-window frame-window
+                                  (with-memoization (alist-get frame scales)
+                                    (erwm--frame-scale frame)))))))))
+     (erwm--connection-windows connection))))
+
+(defun erwm--app-windows ()
+  "Return (APP . EMACS-WINDOW) for each app shown on a visible frame.
+APP is an `erwm--window' record.  EMACS-WINDOW is the window that
+`erwm--app-emacs-window' would pick, as `get-buffer-window' does
+\(window_loop in window.c): the selected window, else the first one on
+the selected frame, else the first one found from the selected window
+on."
+  (let ((frame (selected-frame))
+        (found nil))
+    (dolist (window (window-list-1 (selected-window) 'nomini 'visible))
+      (when-let* ((app (buffer-local-value 'erwm--app (window-buffer window))))
+        (let ((entry (assq app found)))
+          (cond ((not entry)
+                 (push (cons app window) found))
+                ((and (eq (window-frame window) frame)
+                      (not (eq (window-frame (cdr entry)) frame)))
+                 (setcdr entry window))))))
+    found))
 
 (defun erwm--fullscreen-app-p (window emacs-window)
   "Return non-nil when the app WINDOW, shown in EMACS-WINDOW, is fullscreen now.
@@ -2076,19 +2103,19 @@ buffer and is selected, the app moves there (`erwm--app-emacs-window')."
     (and (buffer-live-p buffer)
          (get-buffer-window buffer 'visible))))
 
-(defun erwm--app-box (emacs-window frame-window)
+(defun erwm--app-box (emacs-window frame-window scale)
   "Return the (X Y WIDTH HEIGHT) of the app shown in EMACS-WINDOW.
 FRAME-WINDOW is the river window of its frame; its box gives the
-frame's origin.  Each edge is rounded to logical pixels on its own, so
-two Emacs windows that touch give app boxes that touch too."
-  (let* ((origin (erwm--window-box frame-window))
-         (scale (erwm--frame-scale (window-frame emacs-window)))
-         (edges (mapcar (lambda (edge) (round edge scale))
-                        (window-body-pixel-edges emacs-window))))
-    (list (+ (nth 0 origin) (nth 0 edges))
-          (+ (nth 1 origin) (nth 1 edges))
-          (- (nth 2 edges) (nth 0 edges))
-          (- (nth 3 edges) (nth 1 edges)))))
+frame's origin.  SCALE is the frame's `erwm--frame-scale'.  Each edge
+is rounded to logical pixels on its own, so two Emacs windows that
+touch give app boxes that touch too."
+  (pcase-let ((`(,left ,top ,right ,bottom)
+               (window-body-pixel-edges emacs-window))
+              (`(,x ,y . ,_) (erwm--window-box frame-window)))
+    (let ((left (round left scale))
+          (top (round top scale)))
+      (list (+ x left) (+ y top)
+            (- (round right scale) left) (- (round bottom scale) top)))))
 
 (defun erwm--frame-output (connection frame)
   "Return the output on CONNECTION that shows FRAME, or nil."
