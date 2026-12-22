@@ -1393,10 +1393,17 @@ sequence that shows it (river_window_v1.dimensions_hint)."
     (kill-buffer buffer)))
 
 (defun erwm--on-window-closed (connection id)
-  "Forget the river window ID on CONNECTION, kill its buffer, destroy it."
-  (let ((buffer (erwm--window-buffer (erwm--find-window connection id))))
+  "Forget the river window ID on CONNECTION, kill its buffer, destroy it.
+Its node goes too: river makes the node inert with the window
+\(handleDestroy in river/Window.zig) but keeps it until the client
+destroys it (WmNode.zig).  The node is erwm's id, so river answers
+with delete_id, and `erwm--on-delete-id' frees it."
+  (let* ((window (erwm--find-window connection id))
+         (node (erwm--window-node window)))
     (remhash id (erwm--connection-windows connection))
-    (erwm--kill-app-buffer buffer)
+    (erwm--kill-app-buffer (erwm--window-buffer window))
+    (when node
+      (erwm--send connection node 'destroy))
     (erwm--destroy-object connection id)))
 
 (defun erwm--kill-buffer-query ()

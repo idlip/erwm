@@ -733,6 +733,24 @@ them as free client ids."
          (should-not (gethash id (erwm--connection-objects connection))))
        (should-not (erwm--connection-free-ids connection))))))
 
+(ert-deftest erwm-test-closed-window-destroys-its-node ()
+  "A closed window's node is destroyed, and its id waits for delete_id."
+  (erwm-test--with-fake-compositor
+   (lambda (connection compositor)
+     (let ((manager (erwm-test--manager connection))
+           (id #xff000001))
+       (erwm-test--send-event compositor manager 'river-window-manager-v1
+                              'window id)
+       (erwm-test--wait (lambda () (erwm--find-window connection id)))
+       (let ((node (erwm--window-node-id (erwm--find-window connection id))))
+         (erwm-test--send-event compositor id 'river-window-v1 'closed)
+         (erwm-test--wait
+          (lambda ()
+            (member (list node (erwm-test--opcode 'river-node-v1 'destroy))
+                    (erwm-test--requests compositor))))
+         (should (gethash node (erwm--connection-objects connection)))
+         (should-not (memq node (erwm--connection-free-ids connection))))))))
+
 (ert-deftest erwm-test-roundtrip-has-time-limit ()
   "A roundtrip without an answer signals an error after its time limit."
   (erwm-test--with-fake-compositor
