@@ -3457,6 +3457,40 @@ unlock.  The unlock sends focus again."
                (should (= 1 (count second 'enable)))
                (should-not (erwm--connection-focused connection))))))))))
 
+(ert-deftest erwm-test-hover-selects-app-window-only-when-asked ()
+  "The pointer entering an app selects its window with `focus-follows-mouse'.
+Not without the option, and not while Emacs needs the keys.  Unlike a
+click, hover keeps what erwm last focused."
+  (let ((old-config (current-window-configuration))
+        (connection (erwm--connection-create))
+        (buffer (generate-new-buffer " *erwm-hover*"))
+        (focus-follows-mouse t))
+    (unwind-protect
+        (progn
+          (puthash 10 (erwm--window-create :connection connection :id 10
+                                           :buffer buffer)
+                   (erwm--connection-windows connection))
+          (let ((first (selected-window))
+                (app-window (split-window)))
+            (set-window-buffer app-window buffer)
+            (setf (erwm--connection-focused connection) 'kept)
+            (let ((focus-follows-mouse nil))
+              (erwm--on-pointer-enter connection 7 10))
+            (should (eq (selected-window) first))
+            (setf (erwm--connection-keyboard-held connection) t)
+            (erwm--on-pointer-enter connection 7 10)
+            (should (eq (selected-window) first))
+            (setf (erwm--connection-keyboard-held connection) nil)
+            (erwm--on-pointer-enter connection 7 10)
+            (should (eq (selected-window) app-window))
+            (should (eq (erwm--connection-focused connection) 'kept))
+            (select-window first)
+            (erwm--on-window-interaction connection 7 10)
+            (should (eq (selected-window) app-window))
+            (should-not (erwm--connection-focused connection))))
+      (kill-buffer buffer)
+      (set-window-configuration old-config))))
+
 (ert-deftest erwm-test-passthrough-turns-emacs-keys-off ()
   "A passthrough or fullscreen app takes the keys of `erwm-emacs-keys'.
 The keys of `erwm-mode-map' stay on, also when a key is in both.  The

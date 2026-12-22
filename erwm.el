@@ -1842,9 +1842,13 @@ window in the manage sequence that comes next.  erwm forgets which
 window it focused, so a click sends focus again even to that window:
 that is how a click takes the keys back from a launcher that holds
 them non-exclusively."
+  (setf (erwm--connection-focused connection) nil)
+  (erwm--select-app-window connection id))
+
+(defun erwm--select-app-window (connection id)
+  "Select the Emacs window that shows the app ID on CONNECTION, if any."
   (let* ((window (erwm--find-window connection id))
          (emacs-window (and window (erwm--app-emacs-window window))))
-    (setf (erwm--connection-focused connection) nil)
     (when emacs-window
       (select-window emacs-window))))
 
@@ -3207,8 +3211,19 @@ such button" event))
           (push id (erwm--connection-new-keys connection)))))))
 
 (defun erwm--on-pointer-enter (connection seat window)
-  "Note on CONNECTION that SEAT's pointer is over WINDOW."
-  (puthash seat window (erwm--connection-pointer-windows connection)))
+  "Note on CONNECTION that SEAT's pointer is over WINDOW.
+With `focus-follows-mouse', select the Emacs window of an app that the
+pointer enters, as EXWM does (exwm-input--on-EnterNotify).  Emacs
+frames and the windows in them follow the pointer by themselves
+\(`mouse-autoselect-window'; pwayl_mouse_position in pwaylterm.c),
+because Emacs sees the pointer there; it never sees it over an app.
+While Emacs needs the keys (`erwm--emacs-has-keyboard-p') hover waits,
+so it cannot end a prompt.  Unlike a click (`erwm--on-window-interaction'),
+hover does not take the keys back from a launcher."
+  (puthash seat window (erwm--connection-pointer-windows connection))
+  (when (and focus-follows-mouse
+             (not (erwm--emacs-has-keyboard-p connection)))
+    (erwm--select-app-window connection window)))
 
 (defun erwm--on-pointer-leave (connection seat)
   "Note on CONNECTION that SEAT's pointer is over no window."
