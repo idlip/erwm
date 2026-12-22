@@ -154,6 +154,15 @@ Each app window is a buffer in =erwm-app-mode=, named "TITLE - APP_ID" (the titl
 
 A new app opens in the selected window (=display-buffer-same-window=), unless =display-buffer-alist= says otherwise (see the section Placing apps).
 
+=erwm-app-id= and =erwm-app-title= return the app id and the title of a buffer's app, or nil for any other buffer. =erwm-app-mode-hook= runs when an app opens, and the buffer already knows its app there, so the hook can set up each app:
+
+#+begin_src emacs-lisp
+(add-hook 'erwm-app-mode-hook
+          (lambda ()
+            (when (equal (erwm-app-id) "foot")
+              (mode-line-invisible-mode))))
+#+end_src
+
 * Focus
 
 The keyboard goes to the app in the selected window. When the selected window shows an Emacs buffer, the keyboard goes to the Emacs frame. While the minibuffer is active, the keyboard goes to Emacs. A click on an app selects its window. A new floating app takes the keyboard.
@@ -413,7 +422,7 @@ Face: =erwm-floating-border=. Keymap: =erwm-mode-map=. Hook: =erwm-mode-hook=. C
 | =erwm-passthrough-toggle= | pass the Emacs keys to the app, or end that      |
 | =erwm-output-set-scale=  | set a monitor's scale now                         |
 
-Functions for configuration: =erwm-app-match= (a =display-buffer-alist= condition), =erwm-display-buffer-floating= (a =display-buffer= action), =erwm-choose-screen-share= (the screen sharing chooser).
+Functions for configuration: =erwm-app-match= (a =display-buffer-alist= condition), =erwm-app-id= and =erwm-app-title= (what a buffer's app is), =erwm-display-buffer-floating= (a =display-buffer= action), =erwm-choose-screen-share= (the screen sharing chooser).
 
 * Known limits (YAGNI)
 

@@ -1152,7 +1152,29 @@ The record owns these facts; the buffer of an app links back to it."
                :documentation "Non-nil when Emacs keys go to the app."))
 
 (defvar-local erwm--app nil
-  "The `erwm--window' record of the app this buffer shows.")
+  "The `erwm--window' record of the app this buffer shows.
+It survives a change of major mode, so `erwm-app-mode-hook' and the
+hooks of a mode a user picks for the buffer can read the app.")
+(put 'erwm--app 'permanent-local t)
+
+(defun erwm-app-id (&optional buffer-or-name)
+  "Return the app id of the app shown in BUFFER-OR-NAME, or nil.
+BUFFER-OR-NAME defaults to the current buffer.  The app id names the
+program, such as \"foot\" or \"firefox\"; it is nil for a buffer that
+shows no app, and for an app that gave none.  EXWM keeps the same
+fact in exwm-class-name."
+  (when-let* ((app (buffer-local-value
+                    'erwm--app (window-normalize-buffer buffer-or-name))))
+    (erwm--window-app-id app)))
+
+(defun erwm-app-title (&optional buffer-or-name)
+  "Return the window title of the app shown in BUFFER-OR-NAME, or nil.
+BUFFER-OR-NAME defaults to the current buffer.  The title is the one
+the app has now; it is nil for a buffer that shows no app.  EXWM keeps
+the same fact in exwm-title."
+  (when-let* ((app (buffer-local-value
+                    'erwm--app (window-normalize-buffer buffer-or-name))))
+    (erwm--window-title app)))
 
 (defconst erwm--app-placeholder "This app is shown in another Emacs window.\n"
   "The text of an app buffer; the app itself shows in its Emacs window.")
@@ -1247,11 +1269,14 @@ By default it takes the selected window, as a new app does in EXWM,
 or floats when it is a dialog (`erwm--new-app-action').  A
 `display-buffer-alist' rule wins over that: match (category .
 erwm-app) for a new app, or (derived-mode . erwm-app-mode) for any
-app buffer.  rau also shows its new buffers with `display-buffer'."
+app buffer.  rau also shows its new buffers with `display-buffer'.
+The buffer knows its app before the mode runs, so `erwm-app-mode-hook'
+can set up each app (`erwm-app-id'), as EXWM's
+exwm-manage-finish-hook does."
   (let ((buffer (generate-new-buffer (erwm--app-buffer-name window))))
     (with-current-buffer buffer
-      (erwm-app-mode)
       (setq erwm--app window)
+      (erwm-app-mode)
       (let ((inhibit-modification-hooks t))
         (insert erwm--app-placeholder)))
     (setf (erwm--window-buffer window) buffer)
