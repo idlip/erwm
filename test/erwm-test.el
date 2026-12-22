@@ -51,7 +51,8 @@ Emacs."
   (should
    (equal "t"
           (erwm-test--fresh-emacs-output
-           `(let* ((hooks '(kill-emacs-hook post-command-hook
+           `(let* ((hooks '(kill-emacs-hook kill-emacs-query-functions
+                            post-command-hook
                             window-state-change-functions
                             after-make-frame-functions
                             delete-frame-functions
@@ -2777,6 +2778,25 @@ advice stand while erwm runs."
       (should (equal seen '(nil t)))
       (should-not erwm--restarting))))
 
+(ert-deftest erwm-test-exit-asks-first ()
+  "Exiting Emacs asks before it ends the session; a restart or no erwm
+session asks nothing, and a no keeps Emacs running."
+  (let ((asked 0)
+        (answer nil))
+    (cl-letf (((symbol-function 'yes-or-no-p)
+               (lambda (_prompt) (cl-incf asked) answer)))
+      (let ((erwm--connection nil))
+        (should (erwm--confirm-exit)))
+      (let ((erwm--connection (erwm--connection-create))
+            (erwm--restarting t))
+        (should (erwm--confirm-exit)))
+      (should (= asked 0))
+      (let ((erwm--connection (erwm--connection-create)))
+        (should-not (erwm--confirm-exit))
+        (setq answer t)
+        (should (erwm--confirm-exit)))
+      (should (= asked 2)))))
+
 (ert-deftest erwm-test-session-wires-the-exit ()
   "Start puts the exit hook and the restart advice on; ending the
 session takes them off again."
@@ -2785,10 +2805,12 @@ session takes them off again."
    (lambda (socket _compositor)
      (let ((started (erwm--start socket)))
        (should (memq #'erwm--exit-session kill-emacs-hook))
+       (should (memq #'erwm--confirm-exit kill-emacs-query-functions))
        (should (advice-member-p #'erwm--note-restart
                                 'save-buffers-kill-emacs))
        (erwm--stop started)
        (should-not (memq #'erwm--exit-session kill-emacs-hook))
+       (should-not (memq #'erwm--confirm-exit kill-emacs-query-functions))
        (should-not (advice-member-p #'erwm--note-restart
                                     'save-buffers-kill-emacs))))))
 

@@ -1038,6 +1038,7 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (add-hook 'window-state-change-functions #'erwm--on-window-change)
           (add-hook 'post-command-hook #'erwm--release-keyboard)
           (add-hook 'kill-emacs-hook #'erwm--exit-session)
+          (add-hook 'kill-emacs-query-functions #'erwm--confirm-exit)
           (advice-add 'save-buffers-kill-emacs :around #'erwm--note-restart)
           (erwm--start-clipboard)
           (erwm--set-up-session connection)
@@ -1424,6 +1425,7 @@ inside `erwm--disconnect': `delete-process' runs the sentinel at once
     (remove-hook 'window-state-change-functions #'erwm--on-window-change)
     (remove-hook 'post-command-hook #'erwm--release-keyboard)
     (remove-hook 'kill-emacs-hook #'erwm--exit-session)
+    (remove-hook 'kill-emacs-query-functions #'erwm--confirm-exit)
     (advice-remove 'save-buffers-kill-emacs #'erwm--note-restart)
     (erwm--stop-clipboard)
     (erwm--stop-file-chooser)
@@ -4081,6 +4083,17 @@ selected window (`erwm--focus-target'), so BUFFER must show there:
 `kill-emacs-hook' cannot see RESTART, so bind it for the hook."
   (let ((erwm--restarting restart))
     (funcall function arg restart)))
+
+(defun erwm--confirm-exit ()
+  "Ask before Emacs exits and ends the river session with every app.
+A `kill-emacs-query-functions' function, which `save-buffers-kill-emacs'
+runs, so \\[save-buffers-kill-terminal] asks too.  EXWM asks the same
+through `confirm-kill-emacs' (exwm--confirm-kill-emacs); erwm leaves
+that user option alone.  A restart keeps the session, so it asks
+nothing."
+  (or erwm--restarting
+      (not erwm--connection)
+      (yes-or-no-p "End the river session and close every app? ")))
 
 (defun erwm--exit-session ()
   "End the river session, unless Emacs restarts; a `kill-emacs-hook' function.

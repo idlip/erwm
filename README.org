@@ -128,7 +128,7 @@ With this module, the files from =etc/= and =share/= for the portals are not nee
 
 * Quitting and restarting
 
-river runs its init program once and never watches it, so erwm ends the river session when Emacs is killed. =M-x kill-emacs= (and =C-x C-c=) asks river to exit with all its apps: it logs you out. =M-x restart-emacs= restarts Emacs with the same arguments, so river and the apps stay and =erwm-mode= starts again, and apps get new buffers. Turning =erwm-mode= off leaves river and the apps running with no window manager. A crash or =kill -9= runs no hook and leaves river running.
+river runs its init program once and never watches it, so erwm ends the river session when Emacs is killed. =C-x C-c= first asks "End the river session and close every app?", then asks river to exit with all its apps: it logs you out. =M-x kill-emacs= asks nothing. =M-x restart-emacs= restarts Emacs with the same arguments, so river and the apps stay and =erwm-mode= starts again, and apps get new buffers. Turning =erwm-mode= off leaves river and the apps running with no window manager. A crash or =kill -9= runs no hook and leaves river running.
 
 * Frames and monitors
 
