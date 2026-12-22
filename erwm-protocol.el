@@ -80,6 +80,17 @@
       (axis-value120 uint int)
       (axis-relative-direction uint uint)
       (warp fixed fixed)])
+    (wl-output
+     :version 4
+     :requests
+     [(release)]
+     :events
+     [(geometry int int int int int string string int)
+      (mode uint int int int)
+      (done)
+      (scale int)
+      (name string)
+      (description string)])
     (river-window-manager-v1
      :version 6
      :requests

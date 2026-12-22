@@ -3978,5 +3978,65 @@ Return the texts `erwm-insert-text' got meanwhile."
     (kill-buffer buffer)
     (should-not (erwm--send-app-text buffer))))
 
+(defun erwm-test--monitor-connection (version)
+  "Return a connection with the output 10 and a wl_output global 33 of VERSION."
+  (let ((connection (erwm--connection-create :registry 2)))
+    (puthash 10 (erwm--output-create :id 10) (erwm--connection-outputs connection))
+    (puthash 33 (cons 'wl-output version) (erwm--connection-globals connection))
+    connection))
+
+(ert-deftest erwm-test-output-takes-its-connector-name ()
+  "river names the wl_output of an output; its name event names the output."
+  (let ((connection (erwm-test--monitor-connection 4))
+        (sent nil))
+    (puthash 11 (erwm--output-create :id 11) (erwm--connection-outputs connection))
+    (erwm-test--with-stub-send sent
+      (erwm--on-output-wl-output connection 10 33))
+    (should (equal (reverse sent) '((2 bind 33 "wl_output" 4))))
+    (erwm--on-wl-output-name connection 101 "DP-3")
+    (should (equal (erwm--output-name
+                    (gethash 10 (erwm--connection-outputs connection)))
+                   "DP-3"))
+    (should-not (erwm--output-name
+                 (gethash 11 (erwm--connection-outputs connection))))))
+
+(ert-deftest erwm-test-old-wl-output-warns ()
+  "A wl_output older than version 4 has no name, which erwm says."
+  (let ((connection (erwm-test--monitor-connection 3))
+        (warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type message &rest _) (push message warnings))))
+      (let (sent)
+        (erwm-test--with-stub-send sent
+          (erwm--on-output-wl-output connection 10 33))))
+    (should (string-match-p "older than version 4" (car warnings)))
+    (should (= (length warnings) 1)))
+  (let ((connection (erwm-test--monitor-connection 4))
+        (warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (&rest _) (push t warnings))))
+      (let (sent)
+        (erwm-test--with-stub-send sent
+          (erwm--on-output-wl-output connection 10 33))))
+    (should-not warnings)))
+
+(ert-deftest erwm-test-output-monitor-identity ()
+  "The monitor is MAKE MODEL SERIAL, or the connector when it reports none."
+  (let ((connection (erwm-test--monitor-connection 4))
+        (output (erwm--output-create :id 10 :name "DP-3")))
+    (should-not (erwm--output-monitor connection output))
+    (puthash 1 (erwm--head-create :id 1 :name "DP-3" :make "Dell" :model "U27"
+                                  :serial "A1")
+             (erwm--connection-heads connection))
+    (puthash 2 (erwm--head-create :id 2 :name "eDP-1")
+             (erwm--connection-heads connection))
+    (should (equal (erwm--output-monitor connection output) "Dell U27 A1"))
+    (setf (erwm--output-name output) "eDP-1")
+    (should (equal (erwm--output-monitor connection output) "eDP-1"))
+    (setf (erwm--output-name output) nil)
+    (should-not (erwm--output-monitor connection output))
+    (setf (erwm--output-name output) "HDMI-A-1")
+    (should-not (erwm--output-monitor connection output))))
+
 (provide 'erwm-test)
 ;;; erwm-test.el ends here

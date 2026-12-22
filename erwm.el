@@ -1197,7 +1197,9 @@ sequence, so erwm asks for one with manage_dirty."
                    :documentation "Non-nil while a new frame is on its way.")
   (layer nil :documentation "Id of its river_layer_shell_output_v1.")
   (free-area nil
-             :documentation "(X Y WIDTH HEIGHT) that panels leave, or nil."))
+             :documentation "(X Y WIDTH HEIGHT) that panels leave, or nil.")
+  (wl-output nil :documentation "Id of the wl_output erwm bound for it.")
+  (name nil :documentation "Its connector name, such as eDP-1, or nil."))
 
 (defvar erwm--frame-token-count 0
   "Number of frame title tokens handed out, to keep them unique.")
@@ -1212,6 +1214,9 @@ sequence, so erwm asks for one with manage_dirty."
                       #'erwm--on-output-dimensions)
   (erwm--add-listener connection 'river-output-v1 'removed
                       #'erwm--on-output-removed)
+  (erwm--add-listener connection 'river-output-v1 'wl-output
+                      #'erwm--on-output-wl-output)
+  (erwm--add-listener connection 'wl-output 'name #'erwm--on-wl-output-name)
   (erwm--add-listener connection 'river-layer-shell-output-v1
                       'non-exclusive-area #'erwm--on-free-area)
   (erwm--add-listener connection 'river-window-manager-v1 'seat
@@ -1527,6 +1532,28 @@ ashrwm fall back the same way."
   (let ((output (gethash id (erwm--connection-outputs connection))))
     (setf (erwm--output-width output) width
           (erwm--output-height output) height)))
+
+(defun erwm--on-output-wl-output (connection id global-name)
+  "Bind the wl_output global GLOBAL-NAME of the output ID on CONNECTION.
+river names it in river_output_v1.wl_output, since river_output_v1 has
+no connector name.  wl_output.name gives that name from version 4
+\(wayland.xml); an older wl_output never does, and erwm warns.  The
+object stays after the output is removed, as the wl_seat of a removed
+seat does (`erwm--forget-cursor'): its release needs version 3."
+  (setf (erwm--output-wl-output (gethash id (erwm--connection-outputs
+                                              connection)))
+        (erwm--bind-name connection global-name))
+  (when (< (cdr (gethash global-name (erwm--connection-globals connection)))
+           4)
+    (display-warning 'erwm "river's wl_output is older than version 4: \
+erwm cannot name monitors, so it keeps no frame for a monitor that goes")))
+
+(defun erwm--on-wl-output-name (connection wl-output name)
+  "Store NAME, the connector, on the output of WL-OUTPUT on CONNECTION."
+  (cl-loop for output being the hash-values
+           of (erwm--connection-outputs connection)
+           when (eql (erwm--output-wl-output output) wl-output)
+           do (setf (erwm--output-name output) name)))
 
 (defun erwm--on-output-removed (connection id)
   "Forget the output ID on CONNECTION and destroy it with its layer object.
@@ -2019,17 +2046,35 @@ That is its :scale in `erwm-output-config', else the guess when
         (and erwm-output-guess-scale pixels
              (erwm--guess-scale (erwm--head-size head) pixels)))))
 
+(defun erwm--head-long-name (head)
+  "Return \"MAKE MODEL SERIAL\" of HEAD, which survives a move to another port.
+Parts the monitor does not report are left out, so the result may be
+empty."
+  (string-join (delq nil (list (erwm--head-make head)
+                               (erwm--head-model head)
+                               (erwm--head-serial head)))
+               " "))
+
 (defun erwm--head-setting (head)
   "Return the plist of HEAD in `erwm-output-config', or nil.
 An entry names the monitor by its connector, such as eDP-1, or by
 \"MAKE MODEL SERIAL\", which survives a move to another port, as in
 EWM (ewm-output-config)."
-  (let ((long-name (string-join (delq nil (list (erwm--head-make head)
-                                                (erwm--head-model head)
-                                                (erwm--head-serial head)))
-                                " ")))
-    (cdr (or (assoc (erwm--head-name head) erwm-output-config)
-             (assoc long-name erwm-output-config)))))
+  (cdr (or (assoc (erwm--head-name head) erwm-output-config)
+           (assoc (erwm--head-long-name head) erwm-output-config))))
+
+(defun erwm--output-monitor (connection output)
+  "Return the name that identifies the monitor of OUTPUT on CONNECTION, or nil.
+It is \"MAKE MODEL SERIAL\", or the connector when the monitor reports
+none of them.  The monitor is the head with the connector name of the
+output (`erwm--on-output-wl-output'); nil before both are known."
+  (when-let* ((name (erwm--output-name output))
+              (head (cl-loop for head being the hash-values
+                             of (erwm--connection-heads connection)
+                             when (equal (erwm--head-name head) name)
+                             return head)))
+    (let ((long-name (erwm--head-long-name head)))
+      (if (string-empty-p long-name) name long-name))))
 
 (defun erwm--guess-scale (size pixels)
   "Return a scale for a monitor of SIZE millimetres showing PIXELS.
