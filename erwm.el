@@ -2259,6 +2259,18 @@ output is the one that matters."
                       connection (erwm--window-box frame-window))))
          (and output (> (erwm--output-captures output) 0)))))
 
+(defun erwm-screencast-block-toggle ()
+  "Toggle whether the app of the current buffer stays out of a screencast."
+  (interactive)
+  (unless erwm--app
+    (user-error "erwm: This is not an app buffer"))
+  (setq erwm-screencast-blocked (not erwm-screencast-blocked))
+  (message "erwm: %s %s in a screencast" (buffer-name)
+           (if erwm-screencast-blocked "stays out" "shows"))
+  (when erwm--connection
+    (erwm--send erwm--connection (erwm--connection-manager erwm--connection)
+                'manage-dirty)))
+
 ;;;; Output configuration
 
 ;; river starts each output at scale 1 and leaves mode, scale and
@@ -2480,6 +2492,38 @@ when a monitor came or went meanwhile; the next done event retries."
   "Destroy CONFIGURATION on CONNECTION, which river has answered."
   (erwm--send connection configuration 'destroy)
   (setf (erwm--connection-output-change connection) nil))
+
+;;;###autoload
+(defun erwm-output-set-scale (output scale)
+  "Set the scale of the monitor OUTPUT to SCALE now.
+OUTPUT is a connector name, such as \"eDP-1\"; interactively, erwm
+offers the monitors that are on, and the current scale as default.
+river may round SCALE.  For a scale at every start, use
+`erwm-output-config'.  wlr-randr does the same from a shell."
+  (interactive
+   (let* ((heads (erwm--enabled-heads))
+          (head (or (cdr (assoc (completing-read "Monitor: " heads nil t)
+                                heads))
+                    (user-error "erwm: No such monitor"))))
+     (list (erwm--head-name head)
+           (read-number "Scale: " (erwm--head-scale head)))))
+  (let ((head (or (cdr (assoc output (erwm--enabled-heads)))
+                  (user-error "erwm: No monitor %s is on" output))))
+    (unless (> scale 0)
+      (user-error "erwm: Scale must be above 0"))
+    (when (erwm--connection-output-change erwm--connection)
+      (user-error "erwm: A monitor change still waits for river"))
+    (erwm--apply-scales erwm--connection (list (cons head scale)))))
+
+(defun erwm--enabled-heads ()
+  "Return (NAME . HEAD) for each monitor that is on.
+Signal a user error when erwm does not run."
+  (unless erwm--connection
+    (user-error "erwm: Not running"))
+  (cl-loop for head being the hash-values
+           of (erwm--connection-heads erwm--connection)
+           when (erwm--head-enabled head)
+           collect (cons (erwm--head-name head) head)))
 
 ;;;; Input devices
 
@@ -3023,44 +3067,6 @@ dbus-update-activation-environment --systemd does (its man page)."
                                           (concat name "=" value))
                                         variables))))))
 
-;;;; Screen sharing
-
-;; xdg-desktop-portal-wlr asks a chooser program which monitor or
-;; window to share.  With chooser_type dmenu it writes one line per
-;; choice to the program and reads the chosen line back (OUTPUT
-;; CHOOSER in xdg-desktop-portal-wlr(5); wlr_chooser in its
-;; chooser.c).  erwm's chooser is Emacs itself, reached through
-;; emacsclient, so the choice is a `completing-read' in the minibuffer.
-;; The lines travel as base64, so no title can break the shell command.
-;; Uses: Session setup.
-
-(defconst erwm-screen-share-command
-  "emacsclient --eval \"(erwm-choose-screen-share \\\"$(base64 -w0)\\\")\" \
-| tr -d '\"' | base64 -d"
-  "The chooser command that makes Emacs pick what to share.
-Give it to xdg-desktop-portal-wlr in ~/.config/xdg-desktop-portal-wlr/erwm,
-as chooser_cmd= followed by this text on one line, below the lines
-[screencast] and chooser_type=dmenu (xdg-desktop-portal-wlr(5)).  The
-Emacs server must run.  tr drops the quotes that emacsclient prints
-around the answer.  The text has no semicolon, because the parser of
-that file (inih) cuts a line there.")
-
-(defun erwm-choose-screen-share (choices)
-  "Ask which monitor or window to share, and return the answer.
-CHOICES is the base64 of the lines xdg-desktop-portal-wlr offers, and
-the answer is the base64 of the chosen line; `erwm-screen-share-command'
-sets this up.  RET with no input takes the first line, and
-\\[keyboard-quit] declines.  Without a chooser, xdg-desktop-portal-wlr
-tries slurp, wmenu, wofi, rofi, bemenu, mew and fuzzel
-\(wlr_chooser_default in its chooser.c)."
-  (let ((lines (split-string (decode-coding-string
-                              (base64-decode-string choices) 'utf-8)
-                             "\n" t)))
-    (base64-encode-string
-     (encode-coding-string
-      (completing-read "Share: " lines nil t nil nil (car lines)) 'utf-8)
-     t)))
-
 ;; The chooser needs the Emacs server; EWM runs Emacs as a daemon
 ;; (emacs --fg-daemon in its nix/service.nix), erwm starts the server.
 
@@ -3098,6 +3104,44 @@ screen share chooser reach that Emacs"))
   (when erwm--server-started
     (server-start t)
     (setq erwm--server-started nil)))
+
+;;;; Screen sharing
+
+;; xdg-desktop-portal-wlr asks a chooser program which monitor or
+;; window to share.  With chooser_type dmenu it writes one line per
+;; choice to the program and reads the chosen line back (OUTPUT
+;; CHOOSER in xdg-desktop-portal-wlr(5); wlr_chooser in its
+;; chooser.c).  erwm's chooser is Emacs itself, reached through
+;; emacsclient, so the choice is a `completing-read' in the minibuffer.
+;; The lines travel as base64, so no title can break the shell command.
+;; Uses: Session setup.
+
+(defconst erwm-screen-share-command
+  "emacsclient --eval \"(erwm-choose-screen-share \\\"$(base64 -w0)\\\")\" \
+| tr -d '\"' | base64 -d"
+  "The chooser command that makes Emacs pick what to share.
+Give it to xdg-desktop-portal-wlr in ~/.config/xdg-desktop-portal-wlr/erwm,
+as chooser_cmd= followed by this text on one line, below the lines
+[screencast] and chooser_type=dmenu (xdg-desktop-portal-wlr(5)).  The
+Emacs server must run.  tr drops the quotes that emacsclient prints
+around the answer.  The text has no semicolon, because the parser of
+that file (inih) cuts a line there.")
+
+(defun erwm-choose-screen-share (choices)
+  "Ask which monitor or window to share, and return the answer.
+CHOICES is the base64 of the lines xdg-desktop-portal-wlr offers, and
+the answer is the base64 of the chosen line; `erwm-screen-share-command'
+sets this up.  RET with no input takes the first line, and
+\\[keyboard-quit] declines.  Without a chooser, xdg-desktop-portal-wlr
+tries slurp, wmenu, wofi, rofi, bemenu, mew and fuzzel
+\(wlr_chooser_default in its chooser.c)."
+  (let ((lines (split-string (decode-coding-string
+                              (base64-decode-string choices) 'utf-8)
+                             "\n" t)))
+    (base64-encode-string
+     (encode-coding-string
+      (completing-read "Share: " lines nil t nil nil (car lines)) 'utf-8)
+     t)))
 
 ;;;; File chooser
 
@@ -3721,6 +3765,13 @@ events."
      (erwm--set-cursor connection seat 'default)
      (setf (erwm--connection-operation connection) nil))))
 
+;;;; Cursor shapes
+
+;; A drag shows a grab or resize cursor through wp_cursor_shape_v1,
+;; which needs the wl_seat of each river seat; the insertion code
+;; binds the same wl_seat (`erwm--start-insertion').  Uses: Moving and
+;; resizing floats.  Used by: Inserting text.
+
 (defconst erwm--cursor-shapes '((default . 1) (grabbing . 17)
                                 (ne-resize . 20) (nw-resize . 21)
                                 (se-resize . 23) (sw-resize . 24))
@@ -4050,36 +4101,6 @@ insertion's done function."
     (when-let* ((done-function (erwm--insertion-done-function insertion)))
       (funcall done-function problem))))
 
-;;;; Ending the session
-
-;; river runs its init program once and never watches it
-;; (river/main.zig), so a killed Emacs would leave river running with no
-;; window manager.  `kill-emacs' therefore ends the river session too,
-;; with river_window_manager_v1.exit_session, which river asks window
-;; managers to use only when the user asks to exit.  `restart-emacs'
-;; re-executes Emacs with the same arguments (files.el), so river and
-;; the apps stay and erwm-mode starts again.  Uses: Window management.
-
-(defvar erwm--restarting nil
-  "Non-nil while `restart-emacs' shuts this Emacs down.")
-
-(defun erwm--note-restart (function &optional arg restart)
-  "Call FUNCTION, `save-buffers-kill-emacs', with ARG and RESTART.
-`kill-emacs-hook' cannot see RESTART, so bind it for the hook."
-  (let ((erwm--restarting restart))
-    (funcall function arg restart)))
-
-(defun erwm--exit-session ()
-  "End the river session, unless Emacs restarts; a `kill-emacs-hook' function.
-The round trip lets river see the request before this Emacs exits;
-river closing the connection first is the expected answer."
-  (when (and erwm--connection (not erwm--restarting))
-    (erwm--send erwm--connection
-                (erwm--connection-manager erwm--connection) 'exit-session)
-    (condition-case nil
-        (erwm--roundtrip erwm--connection erwm--answer-seconds)
-      (error nil))))
-
 (defun erwm--app-changed (beg end _length)
   "Take the text inserted between BEG and END out of an app buffer.
 It goes to the app later, once, whatever the number of inserts in the
@@ -4110,55 +4131,41 @@ selected window (`erwm--focus-target'), so BUFFER must show there:
         (user-error "erwm: Select the app's window to insert into it"))
       (erwm-insert-text text))))
 
+;;;; Ending the session
+
+;; river runs its init program once and never watches it
+;; (river/main.zig), so a killed Emacs would leave river running with no
+;; window manager.  `kill-emacs' therefore ends the river session too,
+;; with river_window_manager_v1.exit_session, which river asks window
+;; managers to use only when the user asks to exit.  `restart-emacs'
+;; re-executes Emacs with the same arguments (files.el), so river and
+;; the apps stay and erwm-mode starts again.  Uses: Window management.
+
+(defvar erwm--restarting nil
+  "Non-nil while `restart-emacs' shuts this Emacs down.")
+
+(defun erwm--note-restart (function &optional arg restart)
+  "Call FUNCTION, `save-buffers-kill-emacs', with ARG and RESTART.
+`kill-emacs-hook' cannot see RESTART, so bind it for the hook."
+  (let ((erwm--restarting restart))
+    (funcall function arg restart)))
+
+(defun erwm--exit-session ()
+  "End the river session, unless Emacs restarts; a `kill-emacs-hook' function.
+The round trip lets river see the request before this Emacs exits;
+river closing the connection first is the expected answer."
+  (when (and erwm--connection (not erwm--restarting))
+    (erwm--send erwm--connection
+                (erwm--connection-manager erwm--connection) 'exit-session)
+    (condition-case nil
+        (erwm--roundtrip erwm--connection erwm--answer-seconds)
+      (error nil))))
+
 ;;;; Commands
 
 ;; The user starts erwm with `erwm-mode', as EWM's ewm-mode did; loading
 ;; erwm changes nothing.  The mode's hook is the place to start
 ;; background programs with the session.  Uses: Window management.
-
-;;;###autoload
-(defun erwm-output-set-scale (output scale)
-  "Set the scale of the monitor OUTPUT to SCALE now.
-OUTPUT is a connector name, such as \"eDP-1\"; interactively, erwm
-offers the monitors that are on, and the current scale as default.
-river may round SCALE.  For a scale at every start, use
-`erwm-output-config'.  wlr-randr does the same from a shell."
-  (interactive
-   (let* ((heads (erwm--enabled-heads))
-          (head (or (cdr (assoc (completing-read "Monitor: " heads nil t)
-                                heads))
-                    (user-error "erwm: No such monitor"))))
-     (list (erwm--head-name head)
-           (read-number "Scale: " (erwm--head-scale head)))))
-  (let ((head (or (cdr (assoc output (erwm--enabled-heads)))
-                  (user-error "erwm: No monitor %s is on" output))))
-    (unless (> scale 0)
-      (user-error "erwm: Scale must be above 0"))
-    (when (erwm--connection-output-change erwm--connection)
-      (user-error "erwm: A monitor change still waits for river"))
-    (erwm--apply-scales erwm--connection (list (cons head scale)))))
-
-(defun erwm--enabled-heads ()
-  "Return (NAME . HEAD) for each monitor that is on.
-Signal a user error when erwm does not run."
-  (unless erwm--connection
-    (user-error "erwm: Not running"))
-  (cl-loop for head being the hash-values
-           of (erwm--connection-heads erwm--connection)
-           when (erwm--head-enabled head)
-           collect (cons (erwm--head-name head) head)))
-
-(defun erwm-screencast-block-toggle ()
-  "Toggle whether the app of the current buffer stays out of a screencast."
-  (interactive)
-  (unless erwm--app
-    (user-error "erwm: This is not an app buffer"))
-  (setq erwm-screencast-blocked (not erwm-screencast-blocked))
-  (message "erwm: %s %s in a screencast" (buffer-name)
-           (if erwm-screencast-blocked "stays out" "shows"))
-  (when erwm--connection
-    (erwm--send erwm--connection (erwm--connection-manager erwm--connection)
-                'manage-dirty)))
 
 (defconst erwm--floating-frame-parameters
   '((minibuffer . nil) (unsplittable . t) (tab-bar-lines . 0)
