@@ -8,9 +8,25 @@ erwm is small, opinionated and complete out of the box. With no configuration it
   This package was written with the help of AI for accomplishing its purpose.
 #+end_quote
 
+* Demo
+
+[[https://github.com/user-attachments/assets/74f4d223-3058-4f42-b0ef-461e0cf44488][Watch the demo]] (3:50, no sound; with keycast).
+
+- The desktop: Emacs, a browser and a terminal and launcher opened in tiled state.
+  [[file:assets/screenshot-desktop.png]]
+
+- Two floating apps - Terminal and MPV (playing emacs conf 2026 video) over tiled ones.
+  [[file:assets/screenshot-floating.png]]
+
+- Choosing what to share in a screen share via completing-read instead of gtk dialog.
+  [[file:assets/screenshot-screen-share.png]]
+
+- A browser text field edited in an Emacs buffer (=s-e=).
+  [[file:assets/screenshot-edit.png]]
+
 * Contents
 
-- Start: [[#quick-try][Quick try]], [[#requirements][Requirements]], [[#suggested-setup][Suggested setup]], [[#installation][Installation]], [[#system-setup][System setup]], [[#starting-a-session][Starting a session]], [[#example-configuration][Example configuration]]
+- Start: [[#demo][Demo]], [[#quick-try][Quick try]], [[#requirements][Requirements]], [[#suggested-setup][Suggested setup]], [[#installation][Installation]], [[#system-setup][System setup]], [[#starting-a-session][Starting a session]], [[#example-configuration][Example configuration]]
 - Daily use: [[#frames-and-monitors][Frames and monitors]], [[#app-buffers][App buffers]], [[#focus][Focus]], [[#keys][Keys]], [[#placing-apps][Placing apps]], [[#floating-apps][Floating apps]], [[#fullscreen-and-zoom][Fullscreen and zoom]], [[#workspaces][Workspaces]], [[#quitting-and-restarting][Quitting and restarting]]
 - The desktop: [[#monitor-scale][Monitor scale]], [[#input-devices][Input devices]], [[#clipboard][Clipboard]], [[#session-setup][Session setup]], [[#screen-sharing][Screen sharing]], [[#file-chooser][File chooser]], [[#panels-launchers-and-lock-screens][Panels, launchers and lock screens]], [[#title-bars][Title bars]]
 - More: [[#desktop-batteries-erwm-utils][Desktop batteries (erwm-utils)]], [[#extending-erwm][Extending erwm]], [[#faq][FAQ]], [[#known-limits-yagni][Known limits]], [[#design][Design]]
