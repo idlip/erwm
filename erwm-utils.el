@@ -101,7 +101,7 @@
               (push (list name (shell-quote-argument name) nil) programs))))))
     (nreverse programs)))
 
-(defun erwm-utils--run (command)
+(defun erwm-utils-run (command)
   "Run the shell COMMAND from home, in its own systemd scope when possible."
   (let ((default-directory (expand-file-name "~/")))
     (make-process :name "erwm-utils-launch" :noquery t :connection-type 'pipe
@@ -110,6 +110,13 @@
                                         '("systemd-run" "--user" "--scope"
                                           "--quiet" "--slice=app.slice" "--"))
                                    (list "sh" "-c" command)))))
+
+(defun erwm-utils-command (command)
+  "Return an interactive command that runs the shell COMMAND with `erwm-utils-run'."
+  (lambda ()
+    (:documentation (format "Run the shell command: %s" command))
+    (interactive)
+    (erwm-utils-run command)))
 
 ;;;###autoload
 (defun erwm-utils-launch (&optional all)
@@ -128,7 +135,7 @@
                            candidates `((annotation-function . ,annotate))))))
     (when (string-empty-p choice)
       (user-error "Nothing to run"))
-    (erwm-utils--run (or (cadr (assoc choice candidates)) choice))))
+    (erwm-utils-run (or (cadr (assoc choice candidates)) choice))))
 
 (defun erwm-utils--file-type (file)
   "Return the MIME type of FILE from xdg-mime."
@@ -173,7 +180,7 @@
          (choice (completing-read (format "Open with (%s): " mime) apps)))
     (when (string-empty-p choice)
       (user-error "Nothing to run"))
-    (erwm-utils--run (or (cadr (assoc choice apps))
+    (erwm-utils-run (or (cadr (assoc choice apps))
                          (concat choice " " (shell-quote-argument target))))))
 
 (declare-function dbus-list-names "dbus" (bus))
@@ -263,7 +270,7 @@ app id of a command to `erwm-floating-apps' so that the app floats."
           ((functionp make))
           ((not (executable-find (car (split-string make))))
            (user-error "erwm-utils: The scratchpad needs %s" make))
-          (t (erwm-utils--run make)))))
+          (t (erwm-utils-run make)))))
 
 (defvar-local erwm-utils--edit-field nil
   "The text field this buffer edits, from `erwm-read-text-field'.")

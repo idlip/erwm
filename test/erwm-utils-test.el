@@ -58,7 +58,7 @@ the annotation of Foot."
                                                                     'metadata)))
                                            "Foot"))
                  input))
-              ((symbol-function 'erwm-utils--run)
+              ((symbol-function 'erwm-utils-run)
                (lambda (text) (setq command text))))
       (erwm-utils-launch all))
     (list command choices annotation)))
@@ -124,14 +124,25 @@ the annotation of Foot."
                  (push (list default-directory (plist-get arguments :command))
                        runs))))
       (cl-letf (((symbol-function 'executable-find) #'ignore))
-        (erwm-utils--run "foot"))
+        (erwm-utils-run "foot"))
       (cl-letf (((symbol-function 'executable-find) (lambda (_) "/bin/x")))
-        (erwm-utils--run "foot")))
+        (erwm-utils-run "foot")))
     (should (equal runs
                    `((,(expand-file-name "~/")
                       ("systemd-run" "--user" "--scope" "--quiet"
                        "--slice=app.slice" "--" "sh" "-c" "foot"))
                      (,(expand-file-name "~/") ("sh" "-c" "foot")))))))
+
+(ert-deftest erwm-utils-test-command-runs-a-shell-command ()
+  "A command made from a shell string runs it and documents it."
+  (let ((runs nil)
+        (command (erwm-utils-command "noctalia msg lock")))
+    (cl-letf (((symbol-function 'erwm-utils-run)
+               (lambda (string) (push string runs))))
+      (should (commandp command))
+      (call-interactively command))
+    (should (equal runs '("noctalia msg lock")))
+    (should (string-search "noctalia msg lock" (documentation command)))))
 
 (defun erwm-utils-test--open (target input)
   "Run `erwm-utils-open-with' on TARGET, answering INPUT.
@@ -142,7 +153,7 @@ Return (COMMAND CHOICES PROMPT): what ran, the names offered, the prompt."
                  (setq prompt text
                        choices (all-completions "" table))
                  input))
-              ((symbol-function 'erwm-utils--run)
+              ((symbol-function 'erwm-utils-run)
                (lambda (text) (setq command text))))
       (erwm-utils-open-with target))
     (list command choices prompt)))
@@ -271,7 +282,7 @@ Return (FLOATED RAN): the arguments of `pop-to-buffer' and the command run."
         floated ran)
     (cl-letf (((symbol-function 'pop-to-buffer)
                (lambda (&rest arguments) (setq floated arguments)))
-              ((symbol-function 'erwm-utils--run)
+              ((symbol-function 'erwm-utils-run)
                (lambda (command) (setq ran command)))
               ((symbol-function 'executable-find)
                (lambda (program) (equal program "pad-app"))))
