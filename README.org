@@ -21,8 +21,22 @@ Then try =M-& foot RET= (or another terminal): the app opens as a buffer in the 
 * Requirements
 
 - river 0.5. Tested with river 0.5.0.
-- Emacs 31 or newer, built for Wayland (Pgtk or Pwayl). Tested with Emacs 32.0.50 (pwayl build).
+- Emacs 31 or newer, built for Wayland. Pwayl is recommended (see Suggested setup); Pgtk is untested. Tested with Emacs 32.0.50 (pwayl build).
 - Optional: wl-clipboard-rs (or wl-clipboard) for the clipboard, xdg-desktop-portal-wlr for screen sharing.
+
+* Suggested setup
+
+erwm makes Emacs the desktop, so most tools can be Emacs packages. [[https://melpa.org][MELPA]] has most of them. For the rest, these pair well with erwm:
+
+- Emacs: the [[https://codeberg.org/ezemtsov/emacs][pwayl fork]], a pure Wayland Emacs with no toolkit. It feels fast and native, and erwm is developed on it. On Nix, [[https://github.com/nix-community/emacs-overlay][emacs-overlay]] has it as =emacs-pwayl= and =emacs-git-pwayl=. Pgtk Emacs is not recommended.
+- Desktop shell: [[https://github.com/noctalia-dev/noctalia][noctalia]], for the bar, notifications, the lock screen and the rest of the desktop that Emacs does not do.
+- Terminal: [[https://codeberg.org/ezemtsov/el-rio][el-rio]], an Emacs-like terminal.
+- Browser: [[https://github.com/atlas-engineer/nyxt][Nyxt]] or [[https://github.com/glide-browser/glide][Glide]], Emacs-like browsers.
+- More programs: the sway wiki's [[https://github.com/swaywm/sway/wiki/Useful-add-ons-for-sway][useful add-ons]] and the [[https://github.com/mangowm/mango/wiki][mango wiki]].
+
+The author's own configuration, which runs erwm every day, is [[https://github.com/idlip/d-nix/blob/master/d-setup.org][d-setup.org]] in d-nix.
+
+erwm is opinionated. It is built to fit Emacs closely, and it follows its author's taste. For a more carefully crafted window manager, see [[https://codeberg.org/ezemtsov/ewm][EWM]] (its own compositor, inside Emacs) or [[https://github.com/thkoch2001/rau][rau]] (another river window manager in Emacs Lisp).
 
 * Installation
 
