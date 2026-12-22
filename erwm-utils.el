@@ -111,6 +111,14 @@
                                           "--quiet" "--slice=app.slice" "--"))
                                    (list "sh" "-c" command)))))
 
+;;;###autoload
+(defun erwm-utils-terminal ()
+  "Start the terminal that $TERMINAL names, or a new eshell when it is unset."
+  (interactive)
+  (if-let* ((terminal (getenv "TERMINAL")))
+      (erwm-utils-run terminal)
+    (eshell t)))
+
 (defun erwm-utils-command (command)
   "Return an interactive command that runs the shell COMMAND with `erwm-utils-run'."
   (lambda ()

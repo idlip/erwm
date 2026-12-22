@@ -133,6 +133,19 @@ the annotation of Foot."
                        "--slice=app.slice" "--" "sh" "-c" "foot"))
                      (,(expand-file-name "~/") ("sh" "-c" "foot")))))))
 
+(ert-deftest erwm-utils-test-terminal ()
+  "The terminal command runs $TERMINAL, or a new eshell without it."
+  (let ((runs nil))
+    (cl-letf (((symbol-function 'erwm-utils-run)
+               (lambda (command) (push (list 'run command) runs)))
+              ((symbol-function 'eshell)
+               (lambda (new) (push (list 'eshell new) runs))))
+      (with-environment-variables (("TERMINAL" "foot"))
+        (erwm-utils-terminal))
+      (with-environment-variables (("TERMINAL" nil))
+        (erwm-utils-terminal)))
+    (should (equal runs '((eshell t) (run "foot"))))))
+
 (ert-deftest erwm-utils-test-command-runs-a-shell-command ()
   "A command made from a shell string runs it and documents it."
   (let ((runs nil)
