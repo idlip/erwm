@@ -77,9 +77,59 @@
   :group 'environment
   :prefix "erwm-")
 
+;; The default keys below name erwm-utils commands, so they work in an
+;; install that made no autoloads, such as a plain `load-path' entry.
+(autoload 'erwm-utils-terminal "erwm-utils" nil t)
+(autoload 'erwm-utils-launch "erwm-utils" nil t)
+(autoload 'erwm-utils-scratchpad-toggle "erwm-utils" nil t)
+(autoload 'erwm-utils-edit "erwm-utils" nil t)
+(autoload 'erwm-utils-media-play-pause "erwm-utils" nil t)
+(autoload 'erwm-utils-media-next "erwm-utils" nil t)
+(autoload 'erwm-utils-media-previous "erwm-utils" nil t)
+
 (defvar-keymap erwm-mode-map
   :doc "Keys of `erwm-mode'.
-Each key here reaches Emacs even while an app has the keyboard.")
+Each key here reaches Emacs even while an app has the keyboard,
+because river takes it from every app.  The defaults put i3's and
+sway's keys on Super, and point at Emacs commands where Emacs has
+one: windmove for windows, tab-bar tabs for workspaces (digits as
+`tab-bar-select-tab-modifiers' binds them), `other-frame' for
+monitors.  Change a key with `keymap-set' or `keymap-unset' before
+erwm starts; a change takes effect at the next start of `erwm-mode'."
+  "s-<left>" #'windmove-left
+  "s-<right>" #'windmove-right
+  "s-<up>" #'windmove-up
+  "s-<down>" #'windmove-down
+  "S-s-<left>" #'windmove-swap-states-left
+  "S-s-<right>" #'windmove-swap-states-right
+  "S-s-<up>" #'windmove-swap-states-up
+  "S-s-<down>" #'windmove-swap-states-down
+  "s-1" #'tab-bar-select-tab
+  "s-2" #'tab-bar-select-tab
+  "s-3" #'tab-bar-select-tab
+  "s-4" #'tab-bar-select-tab
+  "s-5" #'tab-bar-select-tab
+  "s-6" #'tab-bar-select-tab
+  "s-7" #'tab-bar-select-tab
+  "s-8" #'tab-bar-select-tab
+  "s-9" #'tab-last
+  "s-0" #'tab-recent
+  "s-<tab>" #'tab-next
+  "S-s-<tab>" #'tab-previous
+  "s-o" #'other-frame
+  "s-f" #'erwm-fullscreen-toggle
+  "S-s-SPC" #'erwm-floating-toggle
+  "s-<escape>" #'erwm-passthrough-toggle
+  "S-s-q" #'kill-current-buffer
+  "S-s-e" #'save-buffers-kill-emacs
+  "s-y" #'yank-from-kill-ring
+  "s-<return>" #'erwm-utils-terminal
+  "s-d" #'erwm-utils-launch
+  "s-s" #'erwm-utils-scratchpad-toggle
+  "s-e" #'erwm-utils-edit
+  "<XF86AudioPlay>" #'erwm-utils-media-play-pause
+  "<XF86AudioNext>" #'erwm-utils-media-next
+  "<XF86AudioPrev>" #'erwm-utils-media-previous)
 
 (defcustom erwm-emacs-keys '("C-x" "C-h" "M-x" "M-:" "M-&")
   "Keys that reach Emacs from any app, with their usual Emacs meaning.

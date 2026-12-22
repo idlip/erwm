@@ -172,18 +172,44 @@ The keyboard goes to the app in the selected window. When the selected window sh
 While an app has the keyboard, river sends some keys to Emacs instead:
 
 - =erwm-emacs-keys=: Emacs keys that keep their usual meaning, default =C-x=, =C-h=, =M-x=, =M-:= and =M-&=. Only the first key of a sequence is listed; Emacs reads the rest itself.
-- =erwm-mode-map=: keys for commands, for example erwm's own:
-
-#+begin_src emacs-lisp
-(keymap-set erwm-mode-map "s-f" #'erwm-fullscreen-toggle)
-(keymap-set erwm-mode-map "S-s-SPC" #'erwm-floating-toggle)
-#+end_src
+- =erwm-mode-map=: keys for commands, with the defaults below.
 
 Passthrough: =erwm-passthrough-toggle= (bind it in =erwm-mode-map=) gives the app of the selected buffer the keys of =erwm-emacs-keys= until toggled again. A fullscreen app gets them too while =erwm-fullscreen-passthrough= is non-nil (default), as in EXWM. The keys of =erwm-mode-map= always reach Emacs, so a key such as the launcher ends the fullscreen and shows the minibuffer.
 
 After such a key, the Emacs frame keeps the keyboard until the key's command ends, so a whole key sequence (=C-x C-f=, a minibuffer prompt) reaches Emacs. Then the keyboard goes back to the app.
 
 Keys take effect at the next start of =erwm-mode=. A key river cannot send, such as a Hyper key or a mouse event, gives a warning and works only while Emacs has the keyboard. While the session is locked, these keys are off, so the lock screen gets every key.
+
+** Default keys
+
+=erwm-mode-map= comes with keys on Super, after i3 and sway. They run Emacs commands where Emacs has one: windmove for windows, tab-bar tabs for workspaces, =other-frame= for monitors.
+
+| Key                  | Command                         | Does                                              |
+|----------------------+---------------------------------+---------------------------------------------------|
+| =s-<arrow>=            | =windmove-left= and friends       | select the window on that side                    |
+| =S-s-<arrow>=          | =windmove-swap-states-left= ...   | swap with the window on that side                 |
+| =s-1= to =s-8=           | =tab-bar-select-tab=              | go to that tab                                    |
+| =s-9=, =s-0=             | =tab-last=, =tab-recent=            | last tab, previous tab                            |
+| =s-TAB=, =S-s-TAB=       | =tab-next=, =tab-previous=          | next and previous tab                             |
+| =s-o=                  | =other-frame=                     | next monitor                                      |
+| =s-f=                  | =erwm-fullscreen-toggle=          | fullscreen an app, zoom any other buffer          |
+| =S-s-SPC=              | =erwm-floating-toggle=            | float or tile                                     |
+| =s-ESC=                | =erwm-passthrough-toggle=         | give the app the Emacs keys                       |
+| =S-s-q=                | =kill-current-buffer=             | close the app or buffer                           |
+| =S-s-e=                | =save-buffers-kill-emacs=         | end the session, after a question                 |
+| =s-y=                  | =yank-from-kill-ring=             | choose a kill and insert it, also into an app     |
+| =s-RET=                | =erwm-utils-terminal=             | =$TERMINAL=, or eshell when it is unset             |
+| =s-d=                  | =erwm-utils-launch=               | run an app                                        |
+| =s-s=                  | =erwm-utils-scratchpad-toggle=    | floating scratchpad                               |
+| =s-e=                  | =erwm-utils-edit=                 | edit the focused text field in Emacs              |
+| Play, Next, Previous | =erwm-utils-media-play-pause= ... | the media player                                  |
+
+A key you bind wins over the default. =(keymap-unset erwm-mode-map "s-o")= frees a key for the apps. Volume and brightness keys are not bound, because they depend on the desktop shell; bind them to its commands, for example:
+
+#+begin_src emacs-lisp
+(keymap-set erwm-mode-map "<XF86AudioRaiseVolume>"
+            (erwm-utils-command "noctalia msg volume-up"))
+#+end_src
 
 * Placing apps
 

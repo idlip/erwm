@@ -65,6 +65,23 @@ Emacs."
               (load ,erwm-test--source nil t)
               (princ (equal before (funcall snapshot))))))))
 
+(ert-deftest erwm-test-default-keys ()
+  "Every default key of `erwm-mode-map' is a key river can bind, and
+runs a command, also one from erwm-utils before that file loads."
+  (map-keymap
+   (lambda (event command)
+     (should (erwm--river-key event))
+     (should (commandp command t)))
+   erwm-mode-map)
+  (should (eq (keymap-lookup erwm-mode-map "s-d") #'erwm-utils-launch))
+  (should (eq (keymap-lookup erwm-mode-map "s-1") #'tab-bar-select-tab))
+  (should (equal "t"
+                 (erwm-test--fresh-emacs-output
+                  `(progn (load ,erwm-test--source nil t)
+                          (princ (and (commandp 'erwm-utils-launch)
+                                      (not (featurep 'erwm-utils))
+                                      t)))))))
+
 (ert-deftest erwm-test-load-binds-no-global-keys ()
   "Loading erwm leaves the global keymap unchanged."
   (should
