@@ -566,12 +566,8 @@ its interface: erwm keeps window data in its own tables."
              :documentation "(SEAT FRAME BOX STATE KIND) of a pointer drag.")
   (cursor-manager nil
                   :documentation "Id of the wp_cursor_shape_manager_v1, or nil.")
-  (input-manager nil
-                 :documentation "Id of the river_input_manager_v1, or nil.")
   (input-devices (make-hash-table)
                  :documentation "The `erwm--input-device' of each, by id.")
-  (libinput-config nil
-                   :documentation "Id of the river_libinput_config_v1, or nil.")
   (libinput-devices (make-hash-table)
                     :documentation "The input device of each libinput id.")
   (libinput-results (make-hash-table)
@@ -783,14 +779,10 @@ The connection is kept in a process property, as ewc.el keeps its
 client (ewc--filter)."
   (erwm--receive (process-get process 'erwm-connection) chunk))
 
-(defvar erwm--close-functions (list #'erwm--end-session)
-  "Functions to call with a connection once it has closed.
-They run however it closed: by erwm, by the compositor, or after a
-protocol error.")
-
 (defun erwm--sentinel (process event)
   "Warn once when PROCESS closes, unless erwm closed it.
-EVENT says why it closed.  Then call `erwm--close-functions'.  The
+EVENT says why it closed.  Then end the session, however it closed:
+by erwm, by the compositor, or after a protocol error.  The
 sentinel in ewc-connect of ewc.el shows every event; erwm stays quiet
 when `erwm--disconnect' closed it."
   (unless (process-live-p process)
@@ -798,8 +790,7 @@ when `erwm--disconnect' closed it."
       (display-warning 'erwm (format "Compositor connection closed: %s"
                                      (string-trim event))
                        :error))
-    (run-hook-with-args 'erwm--close-functions
-                        (process-get process 'erwm-connection))))
+    (erwm--end-session (process-get process 'erwm-connection))))
 
 (defun erwm--disconnect (connection)
   "Close CONNECTION without the warning of `erwm--sentinel'."
@@ -1039,10 +1030,8 @@ roundtrip lets river's unavailable event arrive before erwm returns."
                 (erwm--bind connection 'zwlr-output-manager-v1))
           (setf (erwm--connection-cursor-manager connection)
                 (erwm--bind-offered connection 'wp-cursor-shape-manager-v1))
-          (setf (erwm--connection-input-manager connection)
-                (erwm--bind-offered connection 'river-input-manager-v1))
-          (setf (erwm--connection-libinput-config connection)
-                (erwm--bind-offered connection 'river-libinput-config-v1))
+          (erwm--bind-offered connection 'river-input-manager-v1)
+          (erwm--bind-offered connection 'river-libinput-config-v1)
           (setf (erwm--connection-input-method-manager connection)
                 (erwm--bind-offered connection 'zwp-input-method-manager-v2))
           (erwm--roundtrip connection erwm--answer-seconds)
@@ -1051,7 +1040,7 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (add-hook 'post-command-hook #'erwm--release-keyboard)
           (add-hook 'kill-emacs-hook #'erwm--exit-session)
           (advice-add 'save-buffers-kill-emacs :around #'erwm--note-restart)
-          (erwm--start-clipboard connection)
+          (erwm--start-clipboard)
           (erwm--set-up-session connection)
           (erwm--start-file-chooser)
           (erwm--start-server)
@@ -1158,8 +1147,7 @@ The record owns these facts; the buffer of an app links back to it."
   (fullscreen-output nil
                      :documentation "Id of its fullscreen output in river.")
   (passthrough nil
-               :documentation "Non-nil when Emacs keys go to the app.")
-  (captures 0 :documentation "Number of screen captures of this window."))
+               :documentation "Non-nil when Emacs keys go to the app."))
 
 (defvar-local erwm--app nil
   "The `erwm--window' record of the app this buffer shows.")
@@ -1370,14 +1358,18 @@ sequence that shows it (river_window_v1.dimensions_hint)."
   (setf (erwm--window-size-hint (erwm--find-window connection id))
         (list min-width min-height max-width max-height)))
 
+(defun erwm--kill-app-buffer (buffer)
+  "Kill the app BUFFER if it lives, without asking its app to close."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq erwm--app nil))
+    (kill-buffer buffer)))
+
 (defun erwm--on-window-closed (connection id)
   "Forget the river window ID on CONNECTION, kill its buffer, destroy it."
   (let ((buffer (erwm--window-buffer (erwm--find-window connection id))))
     (remhash id (erwm--connection-windows connection))
-    (when (buffer-live-p buffer)
-      (with-current-buffer buffer
-        (setq erwm--app nil))
-      (kill-buffer buffer))
+    (erwm--kill-app-buffer buffer)
     (erwm--destroy-object connection id)))
 
 (defun erwm--kill-buffer-query ()
@@ -1414,11 +1406,7 @@ inside `erwm--disconnect': `delete-process' runs the sentinel at once
     (when erwm-mode
       (erwm-mode -1)))
   (maphash (lambda (_id window)
-             (let ((buffer (erwm--window-buffer window)))
-               (when (buffer-live-p buffer)
-                 (with-current-buffer buffer
-                   (setq erwm--app nil))
-                 (kill-buffer buffer))))
+             (erwm--kill-app-buffer (erwm--window-buffer window)))
            (erwm--connection-windows connection)))
 
 (defun erwm--request-close (window)
@@ -2232,11 +2220,9 @@ them non-exclusively."
         count))
 
 (defun erwm--on-window-captures (connection id count)
-  "Store the COUNT of screen captures of the window ID on CONNECTION.
-A blocked app that is captured itself cannot be hidden from it, so
-erwm says so."
+  "Say so when the blocked app ID on CONNECTION has COUNT captures.
+It cannot be hidden from a capture of its own window."
   (let ((window (erwm--find-window connection id)))
-    (setf (erwm--window-captures window) count)
     (when (and (> count 0) (erwm--screencast-blocked-p window))
       (message "erwm: %s is shared and cannot be hidden from it"
                (buffer-name (erwm--window-buffer window))))))
@@ -2312,7 +2298,7 @@ output is the one that matters."
                    (zwlr-output-mode-v1 size erwm--on-mode-size)
                    (zwlr-output-mode-v1 finished erwm--on-mode-finished)
                    (zwlr-output-configuration-v1
-                    succeeded erwm--on-output-change-done)
+                    succeeded erwm--end-output-change)
                    (zwlr-output-configuration-v1
                     failed erwm--on-output-change-failed)
                    (zwlr-output-configuration-v1
@@ -2470,10 +2456,6 @@ then take the nearest step of 0.25 from 1 to 4 that leaves at least
                            (< (abs (- scale ideal)) (abs (- best ideal))))
                  do (setq best scale))
         best))))
-
-(defun erwm--on-output-change-done (connection configuration)
-  "Destroy CONFIGURATION on CONNECTION: river applied it."
-  (erwm--end-output-change connection configuration))
 
 (defun erwm--on-output-change-failed (connection configuration)
   "Destroy CONFIGURATION on CONNECTION and warn: river refused it."
@@ -2856,22 +2838,21 @@ cleared clipboard print nothing.")
 (defconst erwm--clipboard-max-bytes (* 20 1024 1024)
   "Largest clipboard text erwm keeps in the kill ring, in bytes.")
 
-(defvar erwm--clipboard-display nil
-  "The display the clipboard helpers talk to: the one erwm runs on.")
-
 (defun erwm--helper-environment ()
   "Return `process-environment' with WAYLAND_DISPLAY set to erwm's display.
 The clipboard helpers must talk to the river erwm manages, never to
 a compositor the environment names, such as the one around a nested
-river (`erwm--clipboard-display')."
-  (cons (concat "WAYLAND_DISPLAY=" erwm--clipboard-display)
+river.  `erwm--end-session' stops the helpers before it forgets the
+connection."
+  (cons (concat "WAYLAND_DISPLAY="
+                (erwm--connection-display erwm--connection))
         process-environment))
 
 (defvar erwm--clipboard-saved nil
   "(CUT . PASTE): the interprogram functions before erwm took them.")
 
-(defun erwm--start-clipboard (connection)
-  "Start the clipboard sync for CONNECTION, unless `erwm-clipboard' is nil.
+(defun erwm--start-clipboard ()
+  "Start the clipboard sync, unless `erwm-clipboard' is nil.
 Without wl-paste and wl-copy it says so, and erwm runs without it."
   (when erwm-clipboard
     (if (not (and (executable-find "wl-paste") (executable-find "wl-copy")))
@@ -2880,7 +2861,6 @@ Without wl-paste and wl-copy it says so, and erwm runs without it."
                                         interprogram-paste-function)
             interprogram-cut-function #'erwm--clipboard-copy
             interprogram-paste-function #'ignore)
-      (setq erwm--clipboard-display (erwm--connection-display connection))
       (let ((process-environment (erwm--helper-environment)))
         (make-process :name "erwm-clipboard" :noquery t
                       :command (list "wl-paste" "--type" "text" "--watch"

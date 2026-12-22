@@ -40,6 +40,12 @@ Emacs."
                   "--eval" (format "%S" form))
     (buffer-string)))
 
+(defun erwm-test--object-bound-p (connection interface)
+  "Return non-nil when CONNECTION holds an object of INTERFACE."
+  (cl-loop for object-interface being the hash-values
+           of (erwm--connection-objects connection)
+           thereis (eq object-interface interface)))
+
 (ert-deftest erwm-test-load-binds-no-global-keys ()
   "Loading erwm leaves the global keymap unchanged."
   (should
@@ -560,10 +566,10 @@ sends stop, then destroy."
        (should (gethash '(river-seat-v1 . op-delta)
                         (erwm--connection-listeners connection)))
        (should (erwm--connection-cursor-manager connection))
-       (should (erwm--connection-input-manager connection))
+       (should (erwm-test--object-bound-p connection 'river-input-manager-v1))
        (should (gethash '(river-input-device-v1 . done)
                         (erwm--connection-listeners connection)))
-       (should (erwm--connection-libinput-config connection))
+       (should (erwm-test--object-bound-p connection 'river-libinput-config-v1))
        (dolist (event '((river-libinput-device-v1 . tap-current)
                         (river-libinput-device-v1 . input-device)
                         (river-libinput-device-v1 . done)
@@ -2076,7 +2082,7 @@ Each element is (COMMAND ENVIRONMENT SENT-DATA)."
 (ert-deftest erwm-test-kill-goes-to-clipboard ()
   "A kill goes out with wl-copy on erwm's display, as UTF-8."
   (let ((made nil)
-        (erwm--clipboard-display "wayland-river"))
+        (erwm--connection (erwm--connection-create :display "wayland-river")))
     (erwm-test--with-stub-processes made
       (erwm--clipboard-copy "héllo"))
     (pcase-let ((`((,command ,environment ,data)) made))
@@ -2088,21 +2094,21 @@ Each element is (COMMAND ENVIRONMENT SENT-DATA)."
   "The sync starts a watcher on erwm's display and takes the interprogram
 functions; stopping gives them back.  Without the tools, or with
 `erwm-clipboard' nil, nothing changes."
-  (let ((connection (erwm--connection-create :display "wayland-river"))
-        (interprogram-cut-function #'gui-select-text)
-        (interprogram-paste-function #'gui-selection-value)
-        (made nil))
+  (let* ((erwm--connection (erwm--connection-create :display "wayland-river"))
+         (interprogram-cut-function #'gui-select-text)
+         (interprogram-paste-function #'gui-selection-value)
+         (made nil))
     (erwm-test--with-stub-processes made
       (cl-letf (((symbol-function 'executable-find) #'ignore))
         (let ((erwm-clipboard t))
-          (erwm--start-clipboard connection)))
+          (erwm--start-clipboard)))
       (let ((erwm-clipboard nil))
-        (erwm--start-clipboard connection))
+        (erwm--start-clipboard))
       (should-not made)
       (should (eq interprogram-cut-function #'gui-select-text))
       (cl-letf (((symbol-function 'executable-find) (lambda (_) t)))
         (let ((erwm-clipboard t))
-          (erwm--start-clipboard connection))))
+          (erwm--start-clipboard))))
     (should (equal (car (car made))
                    (list "wl-paste" "--type" "text" "--watch"
                          "sh" "-c" erwm--clipboard-script)))
@@ -4254,7 +4260,7 @@ The output has CAPTURES screen captures, none by default."
     (list connection window frame-window buffer)))
 
 (ert-deftest erwm-test-capture-counts-are-stored ()
-  "river's capture counts land on the output and the window."
+  "river's capture count lands on the output; a window's count is no slot."
   (let ((connection (erwm--connection-create))
         (messages nil))
     (puthash 10 (erwm--output-create :id 10) (erwm--connection-outputs connection))
@@ -4266,9 +4272,6 @@ The output has CAPTURES screen captures, none by default."
     (should (= (erwm--output-captures (gethash 10 (erwm--connection-outputs
                                                    connection)))
                2))
-    (should (= (erwm--window-captures (gethash 5 (erwm--connection-windows
-                                                  connection)))
-               1))
     (should-not messages)))
 
 (ert-deftest erwm-test-screencast-blocked-by-flag-or-list ()
