@@ -167,8 +167,7 @@
                (if (and primary (string-search part primary)) primary part))))))
 
 (defun erwm-utils--edit-field (field)
-  "Show FIELD's selection, or all its text, in a new edit buffer.
-A terminal sends no text, so its buffer starts with PRIMARY."
+  "Show FIELD's selection, or all its text, in a new edit buffer."
   (let ((cursor (plist-get field :cursor)))
     (if (plist-get field :password)
         (message "erwm-utils: Password fields are not edited")
@@ -199,8 +198,7 @@ A terminal sends no text, so its buffer starts with PRIMARY."
   (quit-window t))
 
 (defun erwm-utils-embark-target ()
-  "Target the app's PRIMARY selection in an app buffer, for `embark-act'.
-Never a `region' target: its actions edit the buffer, which means the app."
+  "Target the app's PRIMARY selection in an app buffer for `embark-act'."
   (when-let* (((derived-mode-p 'erwm-app-mode))
               (text (erwm-utils--primary))
               ((not (string-empty-p text))))

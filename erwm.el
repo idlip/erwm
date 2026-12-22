@@ -543,7 +543,8 @@ its interface: erwm keeps window data in its own tables."
   (default-output nil
                   :documentation "Id of the output layer surfaces open on.")
   (locked nil :documentation "Non-nil while river has the session locked.")
-  (key-state nil :documentation "Key bindings erwm turned off: nil, passthrough or locked.")
+  (key-state nil
+             :documentation "Bindings turned off: nil, passthrough or locked.")
   (output-manager nil :documentation "Id of the zwlr_output_manager_v1 object.")
   (saved-frames (make-hash-table :test #'equal)
                 :documentation "Window state of each monitor's deleted frame.")
@@ -565,7 +566,7 @@ its interface: erwm keeps window data in its own tables."
   (operation nil
              :documentation "(SEAT FRAME BOX STATE KIND) of a pointer drag.")
   (cursor-manager nil
-                  :documentation "Id of the wp_cursor_shape_manager_v1, or nil.")
+                  :documentation "Id of wp_cursor_shape_manager_v1, or nil.")
   (input-devices (make-hash-table)
                  :documentation "The `erwm--input-device' of each, by id.")
   (libinput-devices (make-hash-table)
