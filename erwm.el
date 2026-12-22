@@ -900,7 +900,8 @@ The record owns these facts; the buffer of an app links back to it."
   (fullscreen-output nil
                      :documentation "Id of its fullscreen output in river.")
   (passthrough nil
-               :documentation "Non-nil when the user passes the Emacs keys to the app."))
+               :documentation "Non-nil when Emacs keys go to the app.")
+  (captures 0 :documentation "Number of screen captures of this window."))
 
 (defvar-local erwm--app nil
   "The `erwm--window' record of the app this buffer shows.")
@@ -942,7 +943,9 @@ the same part."
   (erwm--add-listener connection 'river-window-v1 'exit-fullscreen-requested
                       #'erwm--on-exit-fullscreen-requested)
   (erwm--add-listener connection 'river-window-v1 'closed
-                      #'erwm--on-window-closed))
+                      #'erwm--on-window-closed)
+  (erwm--add-listener connection 'river-window-v1 'capture-sessions
+                      #'erwm--on-window-captures))
 
 (defun erwm--manage-apps (connection)
   "Give each new app on CONNECTION a buffer, and send requested closes.
@@ -1016,13 +1019,17 @@ rule still decides first, for any app."
 
 (defvar erwm-floating-apps)
 
-(defun erwm--floating-app-p (window)
-  "Return non-nil when the app WINDOW matches `erwm-floating-apps'.
+(defun erwm--app-in-list-p (window specs)
+  "Return non-nil when the app WINDOW matches an entry of SPECS.
 Each entry is matched as `erwm-app-match' matches, on WINDOW's buffer."
   (seq-some (lambda (spec)
               (funcall (apply #'erwm-app-match spec)
                        (erwm--window-buffer window)))
-            erwm-floating-apps))
+            specs))
+
+(defun erwm--floating-app-p (window)
+  "Return non-nil when the app WINDOW matches `erwm-floating-apps'."
+  (erwm--app-in-list-p window erwm-floating-apps))
 
 (defun erwm--fixed-height (window)
   "Return the (WIDTH . HEIGHT) of the app WINDOW when its height is fixed.
@@ -1200,6 +1207,7 @@ sequence, so erwm asks for one with manage_dirty."
   (layer nil :documentation "Id of its river_layer_shell_output_v1.")
   (free-area nil
              :documentation "(X Y WIDTH HEIGHT) that panels leave, or nil.")
+  (captures 0 :documentation "Number of screen captures of this output.")
   (wl-output nil :documentation "Id of the wl_output erwm bound for it.")
   (name nil :documentation "Its connector name, such as eDP-1, or nil."))
 
@@ -1218,6 +1226,8 @@ sequence, so erwm asks for one with manage_dirty."
                       #'erwm--on-output-removed)
   (erwm--add-listener connection 'river-output-v1 'wl-output
                       #'erwm--on-output-wl-output)
+  (erwm--add-listener connection 'river-output-v1 'capture-sessions
+                      #'erwm--on-output-captures)
   (erwm--add-listener connection 'wl-output 'name #'erwm--on-wl-output-name)
   (erwm--add-listener connection 'river-layer-shell-output-v1
                       'non-exclusive-area #'erwm--on-free-area)
@@ -1700,7 +1710,9 @@ it again needs no resize."
                                          (erwm--shown-frame-window
                                           connection
                                           (window-frame emacs-window)))))
-                 (cond ((not frame-window)
+                 (cond ((or (not frame-window)
+                            (erwm--screencast-hidden-p connection window
+                                                       frame-window))
                         (erwm--hide-app connection window))
                        ((erwm--fullscreen-app-p window emacs-window)
                         (erwm--show-fullscreen
@@ -1952,6 +1964,53 @@ them non-exclusively."
   (when (erwm--window-box window)
     (erwm--send connection (erwm--window-id window) 'hide)
     (setf (erwm--window-box window) nil)))
+
+;; river tells the window manager how many screen captures run for each
+;; output and window, and follows the event with a manage sequence
+;; (river_output_v1.capture_sessions, river_window_v1.capture_sessions).
+;; It counts ext-image-copy-capture sessions only, which is what portal
+;; screen sharing uses (river/Server.zig, handleNewCaptureSession).
+;; Hiding a window takes it out of the output's capture, but not out of
+;; a capture of the window itself, which reads its own scene
+;; (Window.capture_scene).  niri blanks a window in the capture alone;
+;; river has no such request, so the user loses sight of it too.
+
+;; Defined in the Commands section, with the user's options.
+(defvar erwm-screencast-blocked-apps)
+
+(defun erwm--on-output-captures (connection id count)
+  "Store the COUNT of screen captures of the output ID on CONNECTION."
+  (setf (erwm--output-captures (gethash id (erwm--connection-outputs
+                                            connection)))
+        count))
+
+(defun erwm--on-window-captures (connection id count)
+  "Store the COUNT of screen captures of the window ID on CONNECTION.
+A blocked app that is captured itself cannot be hidden from it, so
+erwm says so."
+  (let ((window (erwm--find-window connection id)))
+    (setf (erwm--window-captures window) count)
+    (when (and (> count 0) (erwm--screencast-blocked-p window))
+      (message "erwm: %s is shared and cannot be hidden from it"
+               (buffer-name (erwm--window-buffer window))))))
+
+(defun erwm--screencast-blocked-p (window)
+  "Return non-nil when the app WINDOW should stay out of a screencast.
+It does when its buffer has `erwm-screencast-blocked' set or matches
+`erwm-screencast-blocked-apps'."
+  (and (erwm--window-buffer window)
+       (or (buffer-local-value 'erwm-screencast-blocked
+                               (erwm--window-buffer window))
+           (erwm--app-in-list-p window erwm-screencast-blocked-apps))))
+
+(defun erwm--screencast-hidden-p (connection window frame-window)
+  "Return non-nil when the app WINDOW on CONNECTION must hide while shared.
+FRAME-WINDOW is the river window of the frame that shows it, and its
+output is the one that matters."
+  (and (erwm--screencast-blocked-p window)
+       (let ((output (erwm--output-under
+                      connection (erwm--window-box frame-window))))
+         (and output (> (erwm--output-captures output) 0)))))
 
 ;;;; Output configuration
 
@@ -4069,6 +4128,35 @@ apps that open later."
   :type '(repeat (plist :options ((:app-id string) (:title string))))
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
+
+(defvar-local erwm-screencast-blocked nil
+  "Non-nil keeps the app of this buffer out of a screencast.
+Set it with `erwm-screencast-block-toggle'.")
+
+(defcustom erwm-screencast-blocked-apps nil
+  "Apps that stay out of a screencast, as the list of plists they match.
+Each entry is a plist for `erwm-app-match', as in `erwm-floating-apps'.
+While the output that shows such an app is being shared, erwm hides
+the app, and shows it again afterwards.  river cannot black an app out
+in the capture alone, so the app also disappears from that monitor
+meanwhile; about one frame can show before it hides.  An app whose own
+window is shared cannot be hidden from it.  river counts the captures
+of portal screen sharing, not those of grim or wf-recorder."
+  :type '(repeat (plist :options ((:app-id string) (:title string))))
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defun erwm-screencast-block-toggle ()
+  "Toggle whether the app of the current buffer stays out of a screencast."
+  (interactive)
+  (unless erwm--app
+    (user-error "erwm: This is not an app buffer"))
+  (setq erwm-screencast-blocked (not erwm-screencast-blocked))
+  (message "erwm: %s %s in a screencast" (buffer-name)
+           (if erwm-screencast-blocked "stays out" "shows"))
+  (when erwm--connection
+    (erwm--send erwm--connection (erwm--connection-manager erwm--connection)
+                'manage-dirty)))
 
 (defcustom erwm-server t
   "Non-nil starts the Emacs server when `erwm-mode' starts.

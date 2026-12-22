@@ -4237,5 +4237,128 @@ Both buffers are killed afterwards, so the caller revives them."
       (erwm--manage-frames connection))
     (should (equal noted (list (list connection output window))))))
 
+(defun erwm-test--blocked-setup (&optional captures)
+  "Return (CONNECTION WINDOW FRAME-WINDOW BUFFER) with an app on a shared output.
+The output has CAPTURES screen captures, none by default."
+  (let* ((connection (erwm--connection-create))
+         (buffer (generate-new-buffer "TITLE - app"))
+         (window (erwm--window-create :id 5 :buffer buffer :app-id "app"
+                                      :title "TITLE" :box '(0 0 10 10)))
+         (frame-window (erwm--window-create :box '(0 0 100 100)))
+         (output (erwm--output-create :id 10 :width 100 :height 100
+                                      :window frame-window
+                                      :captures (or captures 0))))
+    (puthash 10 output (erwm--connection-outputs connection))
+    (with-current-buffer buffer
+      (setq erwm--app window))
+    (list connection window frame-window buffer)))
+
+(ert-deftest erwm-test-capture-counts-are-stored ()
+  "river's capture counts land on the output and the window."
+  (let ((connection (erwm--connection-create))
+        (messages nil))
+    (puthash 10 (erwm--output-create :id 10) (erwm--connection-outputs connection))
+    (puthash 5 (erwm--window-create :id 5) (erwm--connection-windows connection))
+    (cl-letf (((symbol-function 'message)
+               (lambda (&rest arguments) (push arguments messages))))
+      (erwm--on-output-captures connection 10 2)
+      (erwm--on-window-captures connection 5 1))
+    (should (= (erwm--output-captures (gethash 10 (erwm--connection-outputs
+                                                   connection)))
+               2))
+    (should (= (erwm--window-captures (gethash 5 (erwm--connection-windows
+                                                  connection)))
+               1))
+    (should-not messages)))
+
+(ert-deftest erwm-test-screencast-blocked-by-flag-or-list ()
+  "An app is blocked by its buffer's flag or an entry of the option."
+  (pcase-let ((`(,_ ,window ,_ ,buffer) (erwm-test--blocked-setup)))
+    (unwind-protect
+        (progn
+          (should-not (erwm--screencast-blocked-p window))
+          (with-current-buffer buffer (setq erwm-screencast-blocked t))
+          (should (erwm--screencast-blocked-p window))
+          (with-current-buffer buffer (setq erwm-screencast-blocked nil))
+          (let ((erwm-screencast-blocked-apps '((:app-id "app"))))
+            (should (erwm--screencast-blocked-p window)))
+          (let ((erwm-screencast-blocked-apps '((:app-id "other"))))
+            (should-not (erwm--screencast-blocked-p window)))
+          (setf (erwm--window-buffer window) nil)
+          (should-not (erwm--screencast-blocked-p window)))
+      (kill-buffer buffer))))
+
+(ert-deftest erwm-test-blocked-app-hides-only-while-its-output-is-shared ()
+  "A blocked app hides while its output has a capture, not otherwise."
+  (dolist (case '((0 nil) (1 t) (3 t)))
+    (pcase-let ((`(,connection ,window ,frame-window ,buffer)
+                 (erwm-test--blocked-setup (car case))))
+      (unwind-protect
+          (let ((erwm-screencast-blocked-apps '((:app-id "app"))))
+            (should (eq (erwm--screencast-hidden-p connection window
+                                                   frame-window)
+                        (cadr case))))
+        (kill-buffer buffer))))
+  (pcase-let ((`(,connection ,window ,frame-window ,buffer)
+               (erwm-test--blocked-setup 1)))
+    (unwind-protect
+        (should-not (erwm--screencast-hidden-p connection window frame-window))
+      (kill-buffer buffer))))
+
+(ert-deftest erwm-test-placement-hides-a-blocked-app ()
+  "The placement sequence hides a blocked app on a shared output."
+  (pcase-let ((`(,connection ,window ,frame-window ,buffer)
+               (erwm-test--blocked-setup 1))
+              (hidden nil))
+    (unwind-protect
+        (let ((erwm-screencast-blocked-apps '((:app-id "app"))))
+          (puthash 5 window (erwm--connection-windows connection))
+          (cl-letf (((symbol-function 'erwm--app-emacs-window)
+                     (lambda (_window) (selected-window)))
+                    ((symbol-function 'erwm--shown-frame-window)
+                     (lambda (&rest _) frame-window))
+                    ((symbol-function 'erwm--hide-app)
+                     (lambda (_connection hidden-window)
+                       (push hidden-window hidden))))
+            (erwm--manage-placement connection))
+          (should (equal hidden (list window))))
+      (kill-buffer buffer))))
+
+(ert-deftest erwm-test-shared-blocked-window-says-so ()
+  "A blocked app that is captured itself cannot hide; erwm says so."
+  (pcase-let ((`(,connection ,window ,_ ,buffer) (erwm-test--blocked-setup))
+              (messages nil))
+    (unwind-protect
+        (let ((erwm-screencast-blocked-apps '((:app-id "app"))))
+          (puthash 5 window (erwm--connection-windows connection))
+          (cl-letf (((symbol-function 'message)
+                     (lambda (format &rest arguments)
+                       (push (apply #'format-message format arguments)
+                             messages))))
+            (erwm--on-window-captures connection 5 0)
+            (should-not messages)
+            (erwm--on-window-captures connection 5 1))
+          (should (equal messages
+                         '("erwm: TITLE - app is shared and cannot be hidden from it"))))
+      (kill-buffer buffer))))
+
+(ert-deftest erwm-test-screencast-toggle ()
+  "The toggle flips the flag of an app buffer and asks for a manage sequence."
+  (let ((buffer (generate-new-buffer "app"))
+        (sent nil)
+        (inhibit-message t))
+    (unwind-protect
+        (with-current-buffer buffer
+          (should-error (erwm-screencast-block-toggle) :type 'user-error)
+          (setq erwm--app (erwm--window-create))
+          (let ((erwm--connection (erwm--connection-create :manager 5)))
+            (erwm-test--with-stub-send sent
+              (erwm-screencast-block-toggle)
+              (should erwm-screencast-blocked)
+              (erwm-screencast-block-toggle)
+              (should-not erwm-screencast-blocked)))
+          (should (equal sent '((5 manage-dirty) (5 manage-dirty)))))
+      (kill-buffer buffer))))
+
 (provide 'erwm-test)
 ;;; erwm-test.el ends here
