@@ -1401,14 +1401,54 @@ not."
     (should-not (fixed '(400 300 800 600)))
     (should-not (fixed '(0 0 0 0)))))
 
+(ert-deftest erwm-test-new-frame-floats ()
+  "A frame made by the user floats at its own size, centred, with a
+token; erwm's own frames, frames erwm does not show and frames made
+while erwm does not run are left alone."
+  (let* ((frame (selected-frame))
+         (old-title (frame-parameter frame 'title))
+         (connection (erwm--connection-create))
+         (shown nil))
+    (puthash 1 (erwm--output-create :x 100 :y 50 :width 1000 :height 600)
+             (erwm--connection-outputs connection))
+    (unwind-protect
+        (cl-letf (((symbol-function 'erwm--emacs-frames)
+                   (lambda () shown))
+                  ((symbol-function 'frame-pixel-width) (lambda (_) 400))
+                  ((symbol-function 'frame-pixel-height) (lambda (_) 300)))
+          (let ((erwm--connection connection))
+            (erwm--float-new-frame frame)
+            (should-not (frame-parameter frame 'erwm-floating))
+            (setq shown (list frame))
+            (set-frame-parameter frame 'erwm-made t)
+            (erwm--float-new-frame frame)
+            (should-not (frame-parameter frame 'erwm-floating))
+            (set-frame-parameter frame 'erwm-made nil))
+          (let ((erwm--connection nil))
+            (erwm--float-new-frame frame)
+            (should-not (frame-parameter frame 'erwm-floating)))
+          (let ((erwm--connection connection))
+            (erwm--float-new-frame frame))
+          (should (equal (frame-parameter frame 'erwm-floating)
+                         '(400 200 400 300)))
+          (should (equal (gethash (frame-parameter frame 'title)
+                                  (erwm--connection-frame-tokens connection))
+                         (cons frame old-title))))
+      (set-frame-parameter frame 'erwm-floating nil)
+      (set-frame-parameter frame 'erwm-made nil)
+      (set-frame-parameter frame 'title old-title))))
+
 (ert-deftest erwm-test-float-uses-minibuffer-under-it ()
   "A float takes the minibuffer of the monitor frame under its box.
 It changes only when that is another minibuffer, and not without a
 frame under it."
   (let ((set nil)
         (under 'monitor-frame)
-        (current 'other-minibuffer))
-    (cl-letf (((symbol-function 'erwm--frame-under)
+        (current 'other-minibuffer)
+        (own nil))
+    (cl-letf (((symbol-function 'frame-parameter)
+               (lambda (_frame _name) (or own (selected-window))))
+              ((symbol-function 'erwm--frame-under)
                (lambda (_connection box) (and (equal box '(0 0 10 10)) under)))
               ((symbol-function 'minibuffer-window)
                (lambda (frame)
@@ -1422,6 +1462,10 @@ frame under it."
       (should (= 1 (length set)))
       (setq current 'other-minibuffer)
       (erwm--use-minibuffer-under nil 'float '(50 50 10 10))
+      (should (= 1 (length set)))
+      ;; A frame with a minibuffer of its own keeps it.
+      (setq own t)
+      (erwm--use-minibuffer-under nil 'float '(0 0 10 10))
       (should (= 1 (length set))))))
 
 (ert-deftest erwm-test-new-app-waits-for-map ()
@@ -2830,9 +2874,11 @@ session takes them off again."
      (let ((started (erwm--start socket)))
        (should (memq #'erwm--exit-session kill-emacs-hook))
        (should (memq #'erwm--confirm-exit kill-emacs-query-functions))
+       (should (memq #'erwm--float-new-frame after-make-frame-functions))
        (should (advice-member-p #'erwm--note-restart
                                 'save-buffers-kill-emacs))
        (erwm--stop started)
+       (should-not (memq #'erwm--float-new-frame after-make-frame-functions))
        (should-not (memq #'erwm--exit-session kill-emacs-hook))
        (should-not (memq #'erwm--confirm-exit kill-emacs-query-functions))
        (should-not (advice-member-p #'erwm--note-restart

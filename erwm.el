@@ -1039,6 +1039,7 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (add-hook 'post-command-hook #'erwm--release-keyboard)
           (add-hook 'kill-emacs-hook #'erwm--exit-session)
           (add-hook 'kill-emacs-query-functions #'erwm--confirm-exit)
+          (add-hook 'after-make-frame-functions #'erwm--float-new-frame)
           (advice-add 'save-buffers-kill-emacs :around #'erwm--note-restart)
           (erwm--start-clipboard)
           (erwm--set-up-session connection)
@@ -1433,6 +1434,7 @@ inside `erwm--disconnect': `delete-process' runs the sentinel at once
     (remove-hook 'post-command-hook #'erwm--release-keyboard)
     (remove-hook 'kill-emacs-hook #'erwm--exit-session)
     (remove-hook 'kill-emacs-query-functions #'erwm--confirm-exit)
+    (remove-hook 'after-make-frame-functions #'erwm--float-new-frame)
     (advice-remove 'save-buffers-kill-emacs #'erwm--note-restart)
     (erwm--stop-clipboard)
     (erwm--stop-file-chooser)
@@ -1584,8 +1586,11 @@ which may be on another monitor.  A frame without its own minibuffer
 may change to another one later (store_frame_param in frame.c), so a
 float that moves to another monitor follows it.  This also frees the
 frame of a monitor that goes away: Emacs refuses to delete a frame
-whose minibuffer another frame uses (delete_frame in frame.c)."
-  (when-let* ((under (erwm--frame-under connection box))
+whose minibuffer another frame uses (delete_frame in frame.c).  A
+float with a minibuffer of its own, such as one from \\[make-frame-command],
+keeps it: its parameter is then t, not a window (make_frame in frame.c)."
+  (when-let* (((windowp (frame-parameter frame 'minibuffer)))
+              (under (erwm--frame-under connection box))
               (minibuffer (minibuffer-window under)))
     (unless (eq minibuffer (minibuffer-window frame))
       (set-frame-parameter frame 'minibuffer minibuffer))))
@@ -1761,6 +1766,36 @@ erwm shows a frame over an output, or floating where erwm placed it."
                            (not (frame-parent frame))
                            (not (frame-parameter frame 'tooltip))))
                     (frame-list)))
+
+(defun erwm--float-new-frame (frame)
+  "Float FRAME, made by the user or a package, at its own size.
+An `after-make-frame-functions' function.  river shows a window only
+once the window manager gives it a size (manageFinish in
+river/Window.zig), and erwm finds its frames by title token, so
+without this a frame from \\[make-frame-command], emacsclient -c or
+ediff's control frame never showed.  It floats centred on the output
+of the selected frame, like a dialog.  Frames erwm makes itself, child
+frames and tooltips are left alone."
+  (when-let* ((connection erwm--connection)
+              ((not (frame-parameter frame 'erwm-made)))
+              ((memq frame (erwm--emacs-frames)))
+              (output (erwm--current-output connection)))
+    (let ((scale (erwm--frame-scale frame)))
+      (set-frame-parameter frame 'erwm-floating
+                           (erwm--floating-box
+                            output
+                            (cons (round (frame-pixel-width frame) scale)
+                                  (round (frame-pixel-height frame) scale))
+                            nil '(0 . 0))))
+    (erwm--tag-frames connection (list frame))))
+
+(defun erwm--current-output (connection)
+  "Return the output of CONNECTION that shows the selected frame.
+When none does, as for a floating frame, return the first output."
+  (or (erwm--frame-output connection (selected-frame))
+      (cl-loop for output being the hash-values
+               of (erwm--connection-outputs connection)
+               return output)))
 
 (defun erwm--tag-frames (connection frames)
   "Give each of FRAMES a title token that erwm can find on CONNECTION.
@@ -4173,10 +4208,7 @@ own parameters win over theirs, and so do its window parameters over
 those that ALIST asks for.  EWM binds `pop-up-frame-function'
 the same way (ewm-display-buffer-floating)."
   (when-let* ((connection erwm--connection)
-              (output (or (erwm--frame-output connection (selected-frame))
-                          (cl-loop for output being the hash-values
-                                   of (erwm--connection-outputs connection)
-                                   return output))))
+              (output (erwm--current-output connection)))
     (let* ((token (erwm--next-frame-token))
            (pop-up-frame-function
             (lambda () (make-frame (erwm--floating-parameters token))))
