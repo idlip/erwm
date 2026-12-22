@@ -1,62 +1,72 @@
 #+title: erwm: Emacs River Window Manager
 
-erwm is an Emacs package that makes Emacs the window manager of the [[https://isaacfreund.com/software/river/][river]] Wayland compositor. Each monitor shows one Emacs frame. Each app window is an Emacs buffer, placed with the standard Emacs window and buffer commands. river draws the screen, reads input devices and runs the Wayland protocols; erwm decides placement, focus and keys through river's window management protocol.
+=erwm= makes Emacs the window manager of the [[https://isaacfreund.com/software/river/][river]] Wayland compositor. Each monitor shows one Emacs frame. Each app window is an Emacs buffer, so the usual buffer and window commands place it: =C-x b=, =C-x 2=, =C-x 0=, =display-buffer-alist=. river draws the screen, reads the input devices and speaks the Wayland protocols; erwm decides placement, focus and keys through river's window management protocol.
 
-erwm aims to be small and opinionated, and complete out of the box: every user gets the same batteries (clipboard sync, session setup, screen sharing, input and monitor defaults) with sane defaults, ready for daily use. Options change the defaults; none are needed to start.
+erwm is small, opinionated and complete out of the box. With no configuration it gives a working desktop: default keys after i3 and sway, clipboard sync, session setup, screen sharing, and input and monitor defaults. Options change the defaults; none are needed to start. Everything is plain Emacs Lisp, documented in this file and in the docstrings, so a user can read how each part works and change it.
 
 #+begin_quote
   This package was written with the help of AI for accomplishing its purpose.
 #+end_quote
 
+* Contents
+
+- Start: [[#quick-try][Quick try]], [[#requirements][Requirements]], [[#suggested-setup][Suggested setup]], [[#installation][Installation]], [[#system-setup][System setup]], [[#starting-a-session][Starting a session]], [[#example-configuration][Example configuration]]
+- Daily use: [[#frames-and-monitors][Frames and monitors]], [[#app-buffers][App buffers]], [[#focus][Focus]], [[#keys][Keys]], [[#placing-apps][Placing apps]], [[#floating-apps][Floating apps]], [[#fullscreen-and-zoom][Fullscreen and zoom]], [[#workspaces][Workspaces]], [[#quitting-and-restarting][Quitting and restarting]]
+- The desktop: [[#monitor-scale][Monitor scale]], [[#input-devices][Input devices]], [[#clipboard][Clipboard]], [[#session-setup][Session setup]], [[#screen-sharing][Screen sharing]], [[#file-chooser][File chooser]], [[#panels-launchers-and-lock-screens][Panels, launchers and lock screens]], [[#title-bars][Title bars]]
+- More: [[#desktop-batteries-erwm-utils][Desktop batteries (erwm-utils)]], [[#extending-erwm][Extending erwm]], [[#faq][FAQ]], [[#known-limits-yagni][Known limits]], [[#design][Design]]
+- Reference: [[#options][Options]], [[#commands-and-functions][Commands and functions]], [[#changelog][Changelog]]
+
 * Quick try
 
-With river 0.5 installed, this opens erwm in a window inside the current Wayland desktop, with a clean Emacs (=emacs -Q=), so neither the desktop nor the Emacs configuration changes:
+With river 0.5 installed, this opens erwm in a window inside the current Wayland desktop, with a clean Emacs (=emacs -Q=). Neither the desktop nor the Emacs configuration changes:
 
 #+begin_src sh
 git clone https://github.com/idlip/erwm && river -c "emacs -Q -L $PWD/erwm --eval \"(progn (require 'erwm) (erwm-mode 1))\"; kill \$PPID"
 #+end_src
 
-Then try =M-& foot RET= (or another terminal): the app opens as a buffer in the selected window. =C-x 2=, =C-x b= and =C-x 0= work on it as on any buffer. Inside another desktop, erwm leaves that desktop's session alone (see the section Session setup). =C-x C-c= ends the try.
+Then press =s-RET= for a terminal (=$TERMINAL=, or eshell when it is unset), or =s-d= for an app. The app opens as a buffer in the selected window, and =C-x 2=, =C-x b= and =C-x 0= work on it as on any buffer. Inside another desktop, erwm leaves that desktop's session alone (see [[#session-setup][Session setup]]). =C-x C-c= ends the try.
 
 * Requirements
 
 - river 0.5. Tested with river 0.5.0.
-- Emacs 31 or newer, built for Wayland. Pwayl is recommended (see Suggested setup); Pgtk is untested. Tested with Emacs 32.0.50 (pwayl build).
+- Emacs 31 or newer, built for Wayland. Pwayl is recommended (see [[#suggested-setup][Suggested setup]]); Pgtk is untested. Tested with Emacs 32.0.50 (pwayl build).
 - Optional: wl-clipboard-rs (or wl-clipboard) for the clipboard, xdg-desktop-portal-wlr for screen sharing.
 
 * Suggested setup
 
 erwm makes Emacs the desktop, so most tools can be Emacs packages. [[https://melpa.org][MELPA]] has most of them. For the rest, these pair well with erwm:
 
-- Emacs: the [[https://codeberg.org/ezemtsov/emacs][pwayl fork]], a pure Wayland Emacs with no toolkit. It feels fast and native, and erwm is developed on it. On Nix, [[https://github.com/nix-community/emacs-overlay][emacs-overlay]] has it as =emacs-pwayl= and =emacs-git-pwayl=. Pgtk Emacs is not recommended.
+- Emacs: the [[https://codeberg.org/ezemtsov/emacs][pwayl fork]], a pure Wayland Emacs with no toolkit. Its fast, snappy and native, and erwm is developed on it. On Nix, [[https://github.com/nix-community/emacs-overlay][emacs-overlay]] has it as =emacs-pwayl= and =emacs-git-pwayl=. Pgtk Emacs might have lags.
 - Desktop shell: [[https://github.com/noctalia-dev/noctalia][noctalia]], for the bar, notifications, the lock screen and the rest of the desktop that Emacs does not do.
 - Terminal: [[https://codeberg.org/ezemtsov/el-rio][el-rio]], an Emacs-like terminal.
-- Browser: [[https://github.com/atlas-engineer/nyxt][Nyxt]] or [[https://github.com/glide-browser/glide][Glide]], Emacs-like browsers.
+- Browser: [[https://github.com/atlas-engineer/nyxt][Nyxt]] or [[https://github.com/glide-browser/glide][Glide]], Emacs-like browsers with more config.
 - More programs: the sway wiki's [[https://github.com/swaywm/sway/wiki/Useful-add-ons-for-sway][useful add-ons]] and the [[https://github.com/mangowm/mango/wiki][mango wiki]].
 
-The author's own configuration, which runs erwm every day, is [[https://github.com/idlip/d-nix/blob/master/d-setup.org][d-setup.org]] in d-nix.
+For my personal configuration, which runs erwm (& ewm) every day, is [[https://github.com/idlip/d-nix/blob/master/d-setup.org][d-setup.org]] in d-nix.
 
-erwm is opinionated. It is built to fit Emacs closely, and it follows its author's taste. For a more carefully crafted window manager, see [[https://codeberg.org/ezemtsov/ewm][EWM]] (its own compositor, inside Emacs) or [[https://github.com/thkoch2001/rau][rau]] (another river window manager in Emacs Lisp).
+erwm is opinionated. It is built to fit Emacs closely, and it follows some taste and vision. For a more carefully crafted window manager, see [[https://codeberg.org/ezemtsov/ewm][EWM]] (its own compositor, inside Emacs) or [[https://github.com/thkoch2001/rau][rau]] (another river window manager in Emacs Lisp) which was baseline inspiration I took.
 
 * Installation
 
-erwm is not on MELPA yet. Clone the repository and add it to the load path:
-
-#+begin_src emacs-lisp
-(add-to-list 'load-path "/path/to/erwm")
-(require 'erwm)
-#+end_src
-
-Or let =use-package= clone it:
+erwm is not in a package archive. Let =use-package= clone it:
 
 #+begin_src emacs-lisp
 (use-package erwm
   :vc (:url "https://github.com/idlip/erwm" :rev :newest))
 #+end_src
 
-Keep =:rev :newest=: without it, =use-package= installs the last commit that changed the =Version:= line of =erwm.el=, which is far behind the latest one.
+Keep =:rev :newest=. Without it, =use-package= installs the last commit that changed the =Version:= line of =erwm.el=, which is far behind the latest one. This install also compiles erwm and makes autoloads for every command, those of =erwm-utils.el= too.
 
-Loading erwm binds no keys and starts nothing.
+Or clone the repository and add it to the load path:
+
+#+begin_src emacs-lisp
+(add-to-list 'load-path "/path/to/erwm")
+(require 'erwm)
+#+end_src
+
+Then compile it once with =just compile= (or =C-u 0 M-x byte-recompile-directory=), because *erwm loaded as source runs many times slower*. A clone has no autoloads: the commands of the default keys load by themselves, others need =(require 'erwm-utils)=.
+
+Loading erwm binds no global keys and starts nothing.
 
 * System setup
 
@@ -71,7 +81,7 @@ erwm itself is Emacs Lisp. The system needs:
 | wl-clipboard-rs (or wl-clipboard)             | =wl-paste= and =wl-copy=                                                              | the clipboard sync    |
 | polkit and a polkit agent, Xwayland           | password prompts for system actions, X11 apps                                     | most desktops         |
 
-Most distributions install these with any wlroots-based desktop. erwm needs no system service of its own: =erwm-mode= sets up the session (see the section Session setup).
+Most distributions install these with any wlroots-based desktop. erwm needs no system service of its own: =erwm-mode= sets up the session (see [[#session-setup][Session setup]]).
 
 * Starting a session
 
@@ -90,28 +100,34 @@ The keyboard layout comes from =XKB_DEFAULT_LAYOUT=, =XKB_DEFAULT_VARIANT= and =
 
 * Example configuration
 
-An init file with =use-package=; every option is described below:
+An init file with =use-package=; [[#options][Options]] lists every option:
 
 #+begin_src emacs-lisp
 (use-package erwm
-  :load-path "~/src/erwm"             ; the clone
-  :demand t                           ; river's init file runs (erwm-mode 1)
+  :vc (:url "https://github.com/idlip/erwm" :rev :newest)
+  :demand t                             ; river's init file runs (erwm-mode 1)
+  :hook (erwm-mode . (lambda ()        ; start the desktop shell with erwm
+                       (when erwm-mode
+                         (erwm-utils-run "noctalia"))))
   :custom
   (erwm-output-config '(("eDP-1" :scale 1.25)))
   (erwm-input-config
    '((touchpad :tap t :natural-scroll t :dwt t :accel-speed 0.3)
      (keyboard :repeat-delay 300 :repeat-rate 40)))
-  :bind (:map erwm-mode-map
-              ("s-f" . erwm-fullscreen-toggle)
-              ("S-s-SPC" . erwm-floating-toggle)))
+  :config
+  (keymap-set erwm-mode-map "<XF86AudioRaiseVolume>"
+              (erwm-utils-command "noctalia msg volume-up"))
+  (keymap-set erwm-mode-map "<XF86AudioLowerVolume>"
+              (erwm-utils-command "noctalia msg volume-down"))
+  (keymap-set erwm-mode-map "s-a" #'erwm-utils-act))
 #+end_src
 
-A NixOS module with everything from the section System setup, screen sharing and the file chooser (=myEmacs= is the Emacs package that runs erwm):
+A NixOS module with everything from [[#system-setup][System setup]], screen sharing and the file chooser (=myEmacs= is the Emacs package that runs erwm):
 
 #+begin_src nix
 { pkgs, ... }:
 let
-  myEmacs = pkgs.emacs-pgtk;
+  myEmacs = pkgs.emacs-pwayl;  # from emacs-overlay, see Suggested setup
 in {
   environment.systemPackages = [ pkgs.river pkgs.wl-clipboard-rs myEmacs ];
   services.displayManager.sessionPackages = [ pkgs.river ];  # "River" at login
@@ -149,13 +165,11 @@ in {
 
 With this module, the files from =etc/= and =share/= for the portals are not needed; =etc/river/init= still is.
 
-* Quitting and restarting
-
-river runs its init program once and never watches it, so erwm ends the river session when Emacs is killed. =C-x C-c= first asks "End the river session and close every app?", then asks river to exit with all its apps: it logs you out. =M-x kill-emacs= asks nothing. =M-x restart-emacs= restarts Emacs with the same arguments, so river and the apps stay and =erwm-mode= starts again, and apps get new buffers. Turning =erwm-mode= off leaves river and the apps running with no window manager. A crash or =kill -9= runs no hook and leaves river running.
-
 * Frames and monitors
 
-erwm shows one Emacs frame on each monitor. A new monitor gets a new frame; a removed monitor takes the frame erwm made for it, never a frame that existed before erwm started, and never the last frame. Each frame covers the monitor area that panels leave free.
+erwm shows one Emacs frame on each monitor. A new monitor gets a new frame. A removed monitor takes the frame erwm made for it, never a frame that existed before erwm started, and never the last frame. Each frame covers the monitor area that panels leave free.
+
+A frame made later, by =C-x 5 2=, =emacsclient -c= or a package such as ediff, floats over the monitor of the selected frame at its own size (see [[#floating-apps][Floating apps]]).
 
 * App buffers
 
@@ -165,21 +179,22 @@ Each app window is a buffer in =erwm-app-mode=, named "TITLE - APP_ID" (the titl
 - When no window shows the buffer, the app is hidden.
 - When two windows show the buffer, the app is in the selected one; the other shows "This app is shown in another Emacs window."
 - Killing the buffer asks the app to close; the buffer goes away when the app has closed.
+- Text inserted into the buffer, by =yank=, =insert= or any command, goes into the app's focused text field.
 
-A new app opens in the selected window (=display-buffer-same-window=), unless =display-buffer-alist= says otherwise (see the section Placing apps).
-
-=erwm-app-id= and =erwm-app-title= return the app id and the title of a buffer's app, or nil for any other buffer. =erwm-app-mode-hook= runs when an app opens, and the buffer already knows its app there, so the hook can set up each app:
-
-#+begin_src emacs-lisp
-(add-hook 'erwm-app-mode-hook
-          (lambda ()
-            (when (equal (erwm-app-id) "foot")
-              (mode-line-invisible-mode))))
-#+end_src
+A new app opens in the selected window (=display-buffer-same-window=), unless =display-buffer-alist= says otherwise (see [[#placing-apps][Placing apps]]).
 
 * Focus
 
 The keyboard goes to the app in the selected window. When the selected window shows an Emacs buffer, the keyboard goes to the Emacs frame. While the minibuffer is active, the keyboard goes to Emacs. A click on an app selects its window. A new floating app takes the keyboard.
+
+Focus can also follow the mouse. Set the two Emacs options for it:
+
+#+begin_src emacs-lisp
+(setopt focus-follows-mouse t
+        mouse-autoselect-window t)
+#+end_src
+
+Then pointing at an app or at an Emacs window selects it, and the keyboard follows. Emacs moves focus between its own windows and frames; erwm adds the apps. While the minibuffer is open or a key sequence runs, pointing changes nothing, so a prompt keeps the keyboard. A launcher keeps the keyboard until a click.
 
 * Keys
 
@@ -188,9 +203,7 @@ While an app has the keyboard, river sends some keys to Emacs instead:
 - =erwm-emacs-keys=: Emacs keys that keep their usual meaning, default =C-x=, =C-h=, =M-x=, =M-:= and =M-&=. Only the first key of a sequence is listed; Emacs reads the rest itself.
 - =erwm-mode-map=: keys for commands, with the defaults below.
 
-Passthrough: =erwm-passthrough-toggle= (bind it in =erwm-mode-map=) gives the app of the selected buffer the keys of =erwm-emacs-keys= until toggled again. A fullscreen app gets them too while =erwm-fullscreen-passthrough= is non-nil (default), as in EXWM. The keys of =erwm-mode-map= always reach Emacs, so a key such as the launcher ends the fullscreen and shows the minibuffer.
-
-After such a key, the Emacs frame keeps the keyboard until the key's command ends, so a whole key sequence (=C-x C-f=, a minibuffer prompt) reaches Emacs. Then the keyboard goes back to the app.
+After such a key, the Emacs frame keeps the keyboard until the key's command ends, so a whole key sequence (=C-x C-f=, a minibuffer prompt, a transient menu, =repeat-mode=) reaches Emacs. Then the keyboard goes back to the app.
 
 Keys take effect at the next start of =erwm-mode=. A key river cannot send, such as a Hyper key or a mouse event, gives a warning and works only while Emacs has the keyboard. While the session is locked, these keys are off, so the lock screen gets every key.
 
@@ -198,32 +211,36 @@ Keys take effect at the next start of =erwm-mode=. A key river cannot send, such
 
 =erwm-mode-map= comes with keys on Super, after i3 and sway. They run Emacs commands where Emacs has one: windmove for windows, tab-bar tabs for workspaces, =other-frame= for monitors.
 
-| Key                  | Command                         | Does                                              |
-|----------------------+---------------------------------+---------------------------------------------------|
-| =s-<arrow>=            | =windmove-left= and friends       | select the window on that side                    |
-| =S-s-<arrow>=          | =windmove-swap-states-left= ...   | swap with the window on that side                 |
-| =s-1= to =s-8=           | =tab-bar-select-tab=              | go to that tab                                    |
-| =s-9=, =s-0=             | =tab-last=, =tab-recent=            | last tab, previous tab                            |
-| =s-TAB=, =S-s-TAB=       | =tab-next=, =tab-previous=          | next and previous tab                             |
-| =s-o=                  | =other-frame=                     | next monitor                                      |
-| =s-f=                  | =erwm-fullscreen-toggle=          | fullscreen an app, zoom any other buffer          |
-| =S-s-SPC=              | =erwm-floating-toggle=            | float or tile                                     |
-| =s-ESC=                | =erwm-passthrough-toggle=         | give the app the Emacs keys                       |
-| =S-s-q=                | =kill-current-buffer=             | close the app or buffer                           |
-| =S-s-e=                | =save-buffers-kill-emacs=         | end the session, after a question                 |
-| =s-y=                  | =yank-from-kill-ring=             | choose a kill and insert it, also into an app     |
-| =s-RET=                | =erwm-utils-terminal=             | =$TERMINAL=, or eshell when it is unset             |
-| =s-d=                  | =erwm-utils-launch=               | run an app                                        |
-| =s-s=                  | =erwm-utils-scratchpad-toggle=    | floating scratchpad                               |
-| =s-e=                  | =erwm-utils-edit=                 | edit the focused text field in Emacs              |
-| Play, Next, Previous | =erwm-utils-media-play-pause= ... | the media player                                  |
+| Key                  | Command                         | Does                                          |
+|----------------------+---------------------------------+-----------------------------------------------|
+| =s-<arrow>=            | =windmove-left= and the others    | select the window on that side                |
+| =S-s-<arrow>=          | =windmove-swap-states-left= ...   | swap with the window on that side             |
+| =s-1= to =s-8=           | =tab-bar-select-tab=              | go to that tab                                |
+| =s-9=, =s-0=             | =tab-last=, =tab-recent=            | last tab, previous tab                        |
+| =s-TAB=, =S-s-TAB=       | =tab-next=, =tab-previous=          | next and previous tab                         |
+| =s-o=                  | =other-frame=                     | next monitor                                  |
+| =s-f=                  | =erwm-fullscreen-toggle=          | fullscreen an app, zoom any other buffer      |
+| =S-s-SPC=              | =erwm-floating-toggle=            | float or tile                                 |
+| =s-ESC=                | =erwm-passthrough-toggle=         | give the app the Emacs keys                   |
+| =S-s-q=                | =kill-current-buffer=             | close the app or buffer                       |
+| =S-s-e=                | =save-buffers-kill-emacs=         | end the session, after a question             |
+| =s-y=                  | =yank-from-kill-ring=             | choose a kill and insert it, also into an app |
+| =s-RET=                | =erwm-utils-terminal=             | =$TERMINAL=, or eshell when it is unset         |
+| =s-d=                  | =erwm-utils-launch=               | run an app                                    |
+| =s-s=                  | =erwm-utils-scratchpad-toggle=    | floating scratchpad                           |
+| =s-e=                  | =erwm-utils-edit=                 | edit the focused text field in Emacs          |
+| Play, Next, Previous | =erwm-utils-media-play-pause= ... | the media player                              |
 
-A key you bind wins over the default. =(keymap-unset erwm-mode-map "s-o")= frees a key for the apps. Volume and brightness keys are not bound, because they depend on the desktop shell; bind them to its commands, for example:
+A key bound in the configuration wins over the default. =(keymap-unset erwm-mode-map "s-o")= frees a key for the apps. Volume and brightness keys are not bound, because they depend on the desktop shell; bind them to its commands, as in [[#example-configuration][Example configuration]].
 
-#+begin_src emacs-lisp
-(keymap-set erwm-mode-map "<XF86AudioRaiseVolume>"
-            (erwm-utils-command "noctalia msg volume-up"))
-#+end_src
+** Apps that need the Emacs keys
+
+Some apps use =C-x= or =M-x= themselves: Nyxt with Emacs keys, Emacs in a terminal, games. =erwm-passthrough-toggle= (=s-ESC=) gives the app in the selected window the keys of =erwm-emacs-keys= until it runs again. The echo area says "Passthrough on" or "Passthrough off". The keys of =erwm-mode-map= still reach Emacs, so =s-ESC= turns it off again.
+
+A fullscreen app gets these keys too, as in EXWM, so a video or a game is not interrupted. =erwm-fullscreen-passthrough= set to nil turns this off. The keys of =erwm-mode-map= always reach Emacs:
+
+- =s-f= leaves fullscreen.
+- A key that opens the minibuffer, such as the launcher, shows Emacs. When the minibuffer closes, the app is fullscreen again.
 
 * Placing apps
 
@@ -249,7 +266,9 @@ These apps float by default, as in EWM, niri and mango:
 - an app whose height cannot change, or whose width cannot change, such as a password prompt (pinentry) or a splash screen;
 - the apps in =erwm-floating-apps=, matched by exact app id or title as =erwm-app-match= does.
 
-erwm decides when the app shows its first window, as EWM does, because many apps set their size limits only then. The default list holds the dialogs of the GTK portal (app id =xdg-desktop-portal-gtk=, which come with no parent), zenity's dialogs (app id =zenity=) and picture-in-picture videos (title =Picture-in-Picture=). =display-buffer-alist= rules come first. A float is a small Emacs frame holding the app's buffer:
+erwm decides when the app shows its first window, as EWM does, because many apps set their size limits only then. The default list holds the dialogs of the GTK portal (app id =xdg-desktop-portal-gtk=, which come with no parent), zenity's dialogs (app id =zenity=) and picture-in-picture videos (title =Picture-in-Picture=). =display-buffer-alist= rules come first.
+
+A float is a small Emacs frame holding the app's buffer:
 
 - no minibuffer, tab bar, mode line, fringes or other Emacs decoration;
 - a thin river border, face =erwm-floating-border= (it inherits =child-frame-border=, so themes color it) and width =erwm-floating-border-width= (default 2, 0 for none);
@@ -257,7 +276,7 @@ erwm decides when the app shows its first window, as EWM does, because many apps
 - above the tiled apps;
 - with the minibuffer of the monitor it is on, so =M-x= from a float opens on that monitor, also after the float moves to another one.
 
-=erwm-floating-toggle= floats the selected buffer, keeping an app's size, or tiles a floating one into the selected window of the frame under it. A buffer floated again comes back at its last float size. Showing a floating app's buffer in a tiled window tiles it, and its float frame goes away.
+=erwm-floating-toggle= (=S-s-SPC=) floats the selected buffer, keeping an app's size, or tiles a floating one into the selected window of the frame under it. A buffer floated again comes back at its last float size. Showing a floating app's buffer in a tiled window tiles it, and its float frame goes away. =quit-window= and =bury-buffer= in a float close the float.
 
 The mouse moves and resizes floats:
 
@@ -270,7 +289,7 @@ A resize moves the corner nearest to the pointer; the opposite corner stays. Dur
 
 * Fullscreen and zoom
 
-=erwm-fullscreen-toggle= on an app makes it fullscreen, above panels and floats. Fullscreen belongs to the buffer: switching to another buffer or tab hides the app, and showing its buffer again shows it fullscreen at once. An app's own fullscreen request (its fullscreen key) is granted the same way.
+=erwm-fullscreen-toggle= (=s-f=) on an app makes it fullscreen, above panels and floats. Fullscreen belongs to the buffer: switching to another buffer or tab hides the app, and showing its buffer again shows it fullscreen at once. An app's own fullscreen request (its fullscreen key) is granted the same way.
 
 On a buffer that is not an app, the same command zooms the frame: only the selected window stays, and the frame covers the monitor. Run again, it restores the frame's windows. In a zoomed frame, the command always unzooms.
 
@@ -278,9 +297,13 @@ While a minibuffer is open in a frame, nothing in that frame is fullscreen: the 
 
 * Workspaces
 
-Emacs tabs (=tab-bar-mode=) are the workspaces. Each frame has its own tabs, so each monitor has its own workspaces. Switching tabs shows and hides apps as any buffer switch does. erwm has no workspace code of its own.
+Emacs tabs (=tab-bar-mode=) are the workspaces. Each frame has its own tabs, so each monitor has its own workspaces. Switching tabs shows and hides apps as any buffer switch does; =s-1= to =s-9= switch them. erwm has no workspace code of its own. Packages such as activities.el and bufferlo add more on top of tabs.
 
-You may want to try other emacs packages for more capability like activities.el, bufferlo or more.
+* Quitting and restarting
+
+river runs its init program once and never watches it, so erwm ends the river session when Emacs exits. =C-x C-c= (and =S-s-e=) first asks "End the river session and close every app?", then asks river to exit with all its apps, which logs out. =M-x kill-emacs= asks nothing.
+
+=M-x restart-emacs= restarts Emacs with the same arguments: river and the apps stay, =erwm-mode= starts again, and the apps get new buffers. Turning =erwm-mode= off leaves river and the apps running with no window manager. A crash or =kill -9= runs no hook and leaves river running.
 
 * Monitor scale
 
@@ -328,7 +351,7 @@ The default is =((touchpad :tap t :natural-scroll t :dwt t))=. A property left o
 
 A change through =setopt= or Customize applies at once; a plain =setq= applies when a device appears. A device plugged in again gets its settings again.
 
-The keyboard layout comes from =XKB_DEFAULT_LAYOUT=, =XKB_DEFAULT_VARIANT= and =XKB_DEFAULT_OPTIONS= in river's environment (see the section Starting a session), because river takes a new keymap only as a file, which Emacs cannot send.
+The keyboard layout comes from =XKB_DEFAULT_LAYOUT=, =XKB_DEFAULT_VARIANT= and =XKB_DEFAULT_OPTIONS= in river's environment (see [[#starting-a-session][Starting a session]]), because river takes a new keymap only as a file, which Emacs cannot send.
 
 * Clipboard
 
@@ -353,7 +376,7 @@ When =erwm-server= is non-nil (default), =erwm-mode= also starts the Emacs serve
 
 * Screen sharing
 
-Screen sharing goes through xdg-desktop-portal-wlr. With the desktop name above, the portal picks it even without a =portals.conf= file, through a fallback that the portal marks as deprecated; =erwm-portals.conf= (see the section File chooser) names it outright. erwm makes Emacs its chooser: the monitors and windows to share appear in a =completing-read=. RET shares the first one, =C-g= declines.
+Screen sharing goes through xdg-desktop-portal-wlr. With the desktop name above, the portal picks it even without a =portals.conf= file, through a fallback that the portal marks as deprecated; =erwm-portals.conf= (see [[#file-chooser][File chooser]]) names it outright. erwm makes Emacs its chooser: the monitors and windows to share appear in a =completing-read=. RET shares the first one, =C-g= declines.
 
 Setup:
 
@@ -371,6 +394,8 @@ The =chooser_cmd= line is the value of =erwm-screen-share-command=. The file is 
 Some systems start xdg-desktop-portal-wlr with =--config=, and then it reads no file of its own; NixOS does this with =xdg.portal.wlr.enable=. Set the chooser there instead, for example on NixOS with =xdg.portal.wlr.settings.screencast= (=chooser_type= and =chooser_cmd= as above). That setting holds for every desktop that uses the portal.
 
 The portal runs =emacsclient=, so =emacsclient= must be on the portal service's =PATH=. Without it the chooser prints nothing and every share is declined, with only "no output found" in the portal's log. NixOS gives user services a fixed =PATH=; add the Emacs package there, for example =systemd.user.services.xdg-desktop-portal-wlr.path = [ my-emacs ];=.
+
+To keep an app out of a shared monitor, list it in =erwm-screencast-blocked-apps= (plists as in =erwm-floating-apps=), or run =M-x erwm-screencast-block-toggle= in its buffer. While its monitor is shared, the app hides, on the monitor too: river cannot black it out in the stream alone.
 
 * File chooser
 
@@ -400,7 +425,7 @@ These files act only in the erwm desktop. There, while =erwm-mode= is off, file 
 
 * Panels, launchers and lock screens
 
-Programs that use the layer shell protocol work. Tested: waybar, fuzzel and swaylock.
+Programs that use the layer shell protocol work. Tested: noctalia, waybar, fuzzel and swaylock.
 
 - Frames and floats leave the space that panels reserve.
 - A launcher that takes the keyboard keeps it until it closes; a click on an app takes it back.
@@ -410,10 +435,94 @@ Programs that use the layer shell protocol work. Tested: waybar, fuzzel and sway
 
 erwm asks each new app to draw no title bar or border of its own, so an app shows only its content. =erwm-app-decorations= non-nil lets apps decorate themselves; it applies to windows that open later. An app that can only decorate itself keeps its decorations.
 
-* Packages that work with erwm
+* Desktop batteries (erwm-utils)
 
-- vertico, consult, embark and marginalia: through standard completion.
+=erwm-utils.el= holds small commands that a desktop needs every day, made the Emacs way. It uses only erwm's public functions and Emacs built-ins, so it also shows how to extend erwm. Loading it changes nothing and binds no keys; the default keys and autoloads load it when a command first runs. A command that needs an outside program checks for it when it runs and says what is missing.
+
+| Command or function          | Does                                                                                             |
+|------------------------------+--------------------------------------------------------------------------------------------------|
+| =erwm-utils-launch=            | run a desktop app with =completing-read=; with a prefix, also app actions and =PATH= programs        |
+| =erwm-utils-terminal=          | start =$TERMINAL=, or a new eshell when it is unset                                                |
+| =erwm-utils-open-with=         | open a file or URL in an app chosen from those that open its type; in dired, the file at point   |
+| =erwm-utils-media-play-pause=  | play or pause the media player over D-Bus (MPRIS), no playerctl; =-next= and =-previous= skip        |
+| =erwm-utils-scratchpad-toggle= | show, hide or make a floating scratchpad, =*scratch*= by default; with a prefix, choose the buffer |
+| =erwm-utils-edit=              | edit the focused app's text field, or its selection, in a buffer; =C-c C-c= sends, =C-c C-k= drops   |
+| =erwm-utils-act=               | run =embark-act= on an app's selection (needs Embark)                                              |
+| =erwm-utils-run=               | run a shell command from home, in its own systemd scope when =systemd-run= exists                  |
+| =erwm-utils-command=           | turn a shell command into a key command; =C-h k= on the key shows the command                      |
+
+Apps from the launcher, open-with and =erwm-utils-run= run in their own systemd scope, so they outlive an Emacs restart. Typed text that matches no app runs as a shell command. =erwm-utils-open-with= needs =xdg-mime= (xdg-utils) for files. Password fields are never edited.
+
+A terminal as the scratchpad: give it an app id, and add that id to =erwm-floating-apps= so it floats when it starts:
+
+#+begin_src emacs-lisp
+(setopt erwm-utils-scratchpad (erwm-app-match :app-id "scratchpad")
+        erwm-utils-scratchpad-function "foot --app-id=scratchpad")
+#+end_src
+
+Planned:
+
+- [ ] Screenshot to the kill ring, with an Org link (grim and slurp).
+- [ ] Emacs theme that follows the desktop's dark or light setting.
+- [ ] Send a key chord to the focused app (wtype).
+- [ ] Session-only images in the kill ring.
+- [ ] A status line in Emacs itself (battery, time, network) in the mode line or tab bar.
+
+* Extending erwm
+
+erwm is changed the way Emacs is changed: options, hooks, keymaps and =display-buffer-alist=. Each name below has a docstring (=C-h f=, =C-h v=).
+
+- Place apps: =display-buffer-alist= with =(category . erwm-app)=, =(derived-mode . erwm-app-mode)= or =erwm-app-match= (see [[#placing-apps][Placing apps]]). =erwm-display-buffer-floating= floats any buffer.
+- Set up each app: =erwm-app-mode-hook= runs when an app opens, and =erwm-app-id= and =erwm-app-title= already work there:
+
+#+begin_src emacs-lisp
+(add-hook 'erwm-app-mode-hook
+          (lambda ()
+            (when (equal (erwm-app-id) "foot")
+              (mode-line-invisible-mode))))
+#+end_src
+
+- Start programs with the session: =erwm-mode-hook=, as in [[#example-configuration][Example configuration]].
+- Keys: =erwm-mode-map= for commands, =erwm-emacs-keys= for Emacs prefixes, =erwm-utils-command= for shell commands.
+- List the apps: =(match-buffers '(derived-mode . erwm-app-mode))=. Close one: =kill-buffer=. Focus one: =pop-to-buffer=.
+- Type into apps: =erwm-insert-text= inserts a string into the focused text field, and =erwm-read-text-field= reads that field. =insert= and =yank= in an app buffer do the same.
+- Configure river: =erwm-output-config=, =erwm-input-config= and =erwm-output-set-scale=.
+
+Packages that work with erwm:
+
+- vertico, consult, embark and marginalia: through standard completion; an app buffer is a buffer like any other.
 - mini-frame (GNU ELPA): a minibuffer that pops up over fullscreen apps. Set =(override-redirect . t)= in =mini-frame-show-parameters= and =mini-frame-detach-on-hide= to nil.
+- activities.el and bufferlo: more workspace features on top of tabs.
+
+* FAQ
+
+** An app does not get =C-x= or =C-h=
+
+erwm takes the keys of =erwm-emacs-keys= from every app, so they reach Emacs. For one app, run =erwm-passthrough-toggle= (=s-ESC=). For all apps, remove the key from =erwm-emacs-keys=; Emacs then gets that key only while it has the keyboard.
+
+** A new key does nothing while an app has the keyboard
+
+river binds the keys of =erwm-mode-map= when =erwm-mode= starts. Bind keys before that, in the init file, or restart with =M-x restart-emacs=.
+
+** How to use a new version of erwm
+
+Compile it, then =M-x restart-emacs=: river and the apps stay, and erwm starts fresh. Do not evaluate =erwm.el= into a running session. It holds records of every window, and a changed record layout breaks them; also, code evaluated from source runs many times slower.
+
+** Emacs stutters
+
+Check that erwm is compiled (see [[#installation][Installation]]). Then check garbage collection: erwm runs in the user's Emacs, so a long collection delays the desktop too. A large =gc-cons-threshold= makes collections rare but long; the default, or a moderate value, keeps each pause short.
+
+* Known limits (YAGNI)
+
+- Changes to =erwm-mode-map= and =erwm-emacs-keys= take effect at the next start of =erwm-mode=.
+- Keys that river sends to Emacs do not repeat while held.
+- A key with a character outside Latin-1 binds by its Unicode keysym, which some layouts (for example Cyrillic ones) do not use.
+- erwm cannot set the keyboard layout; it comes from river's environment.
+- A float opens on the monitor of the selected frame, not of its parent window.
+- Emacs's own =toggle-frame-fullscreen= (F11) does nothing; use =erwm-fullscreen-toggle=.
+- river 0.5 ignores an app's request for attention or focus (xdg-activation), so erwm cannot show one.
+- If =graphical-session.target= is stopped from outside, systemd stops Emacs with it. At the end of a session, portal services may end in the failed state; they start again with the next session.
+- A nested river exposes no libinput devices, so input settings work only on a real session.
 
 * Design
 
@@ -433,57 +542,62 @@ erwm learned from other projects, and credits them in its docstrings: [[https://
 
 * Options
 
-| Option                      | Default                                      | Takes effect           |
-|-----------------------------+----------------------------------------------+------------------------|
-| =erwm-emacs-keys=             | =C-x C-h M-x M-: M-&=                          | next start             |
-| =erwm-floating-move-events=   | =(s-down-mouse-1)=                             | next start             |
-| =erwm-floating-resize-events= | =(s-down-mouse-3 M-s-down-mouse-1)=            | next start             |
-| =erwm-floating-border-width=  | 2                                            | when a float is placed |
-| =erwm-output-config=          | nil                                          | when a monitor appears |
-| =erwm-output-guess-scale=     | t                                            | when a monitor appears |
-| =erwm-input-config=           | =((touchpad :tap t :natural-scroll t :dwt t))= | at once with =setopt=    |
-| =erwm-clipboard=              | t                                            | next start             |
-| =erwm-session-setup=          | t                                            | next start             |
-| =erwm-file-chooser=           | t                                            | next start             |
-| =erwm-server=                 | t                                            | next start             |
-| =erwm-fullscreen-passthrough= | t                                            | at once                |
-| =erwm-floating-apps=          | portal and zenity dialogs, picture-in-picture | for new apps           |
-| =erwm-app-decorations=        | nil                                          | for new windows        |
+| Option                         | Default                                       | Takes effect           |
+|--------------------------------+-----------------------------------------------+------------------------|
+| =erwm-emacs-keys=                | =C-x C-h M-x M-: M-&=                           | next start             |
+| =erwm-fullscreen-passthrough=    | t                                             | at once                |
+| =erwm-floating-move-events=      | =(s-down-mouse-1)=                              | next start             |
+| =erwm-floating-resize-events=    | =(s-down-mouse-3 M-s-down-mouse-1)=             | next start             |
+| =erwm-floating-border-width=     | 2                                             | when a float is placed |
+| =erwm-floating-apps=             | portal and zenity dialogs, picture-in-picture | for new apps           |
+| =erwm-output-config=             | nil                                           | when a monitor appears |
+| =erwm-output-guess-scale=        | t                                             | when a monitor appears |
+| =erwm-input-config=              | =((touchpad :tap t :natural-scroll t :dwt t))=  | at once with =setopt=    |
+| =erwm-clipboard=                 | t                                             | next start             |
+| =erwm-session-setup=             | t                                             | next start             |
+| =erwm-server=                    | t                                             | next start             |
+| =erwm-file-chooser=              | t                                             | next start             |
+| =erwm-screencast-blocked-apps=   | nil                                           | at once                |
+| =erwm-app-decorations=           | nil                                           | for new windows        |
+| =erwm-utils-scratchpad=          | =*scratch*=                                     | at once                |
+| =erwm-utils-scratchpad-function= | =get-scratch-buffer-create=                     | at once                |
 
-Face: =erwm-floating-border=. Keymap: =erwm-mode-map=. Hook: =erwm-mode-hook=. Constant: =erwm-screen-share-command=.
+Face: =erwm-floating-border=. Keymap: =erwm-mode-map=. Hooks: =erwm-mode-hook=, =erwm-app-mode-hook=. Constant: =erwm-screen-share-command=.
 
-* Commands
+* Commands and functions
 
-| Command                | Does                                              |
-|------------------------+---------------------------------------------------|
-| =erwm-mode=              | start or stop erwm                                |
-| =erwm-floating-toggle=   | float the selected buffer, or tile a floating one |
-| =erwm-fullscreen-toggle= | fullscreen an app, or zoom the frame              |
-| =erwm-passthrough-toggle= | pass the Emacs keys to the app, or end that      |
-| =erwm-output-set-scale=  | set a monitor's scale now                         |
+| Command                      | Does                                              |
+|------------------------------+---------------------------------------------------|
+| =erwm-mode=                    | start or stop erwm                                |
+| =erwm-floating-toggle=         | float the selected buffer, or tile a floating one |
+| =erwm-fullscreen-toggle=       | fullscreen an app, or zoom the frame              |
+| =erwm-passthrough-toggle=      | pass the Emacs keys to the app, or end that       |
+| =erwm-output-set-scale=        | set a monitor's scale now                         |
+| =erwm-screencast-block-toggle= | keep this app out of a screen share, or end that  |
+| =erwm-insert-text=             | insert text into the focused app                  |
 
-Functions for configuration: =erwm-app-match= (a =display-buffer-alist= condition), =erwm-app-id= and =erwm-app-title= (what a buffer's app is), =erwm-display-buffer-floating= (a =display-buffer= action), =erwm-choose-screen-share= (the screen sharing chooser).
+The commands of erwm-utils are in [[#desktop-batteries-erwm-utils][Desktop batteries (erwm-utils)]].
 
-* Known limits (YAGNI)
-
-- Changes to =erwm-mode-map= and =erwm-emacs-keys= take effect at the next start of =erwm-mode=.
-- Keys that river sends to Emacs do not repeat while held.
-- A key with a character outside Latin-1 binds by its Unicode keysym, which some layouts (for example Cyrillic ones) do not use.
-- Transient keymaps, such as those of =repeat-mode=, do not hold the keyboard while an app has it.
-- erwm cannot set the keyboard layout; it comes from river's environment.
-- A float opens on the monitor of the selected frame, not of its parent window.
-- Emacs's own =toggle-frame-fullscreen= (F11) does nothing; use =erwm-fullscreen-toggle=.
-- If =graphical-session.target= is stopped from outside, systemd stops Emacs with it. At the end of a session, portal services may end in the failed state; they start again with the next session.
-- A nested river exposes no libinput devices, so input settings work only on a real session.
+Functions for configuration: =erwm-app-match= (a =display-buffer-alist= condition), =erwm-app-id= and =erwm-app-title= (what a buffer's app is), =erwm-display-buffer-floating= (a =display-buffer= action), =erwm-read-text-field= (read the focused text field), =erwm-choose-screen-share= (the screen sharing chooser).
 
 * Changelog
+
+** 0.2.0
+
+- Default keys in =erwm-mode-map=, after i3 and sway, on Emacs commands.
+- =C-x C-c= asks before it ends the session.
+- Frames made by the user or a package (=C-x 5 2=, =emacsclient -c=, ediff) float and show.
+- =erwm-app-id= and =erwm-app-title=; =erwm-app-mode-hook= sees the app.
+- =erwm-utils-run=, =erwm-utils-command= and =erwm-utils-terminal=.
+- Transient menus and =repeat-mode= keep their keys when started from an app.
+- Less garbage in each manage sequence, and a large clipboard copy no longer freezes Emacs.
 
 ** 0.1.0
 
 - One Emacs frame per monitor, following hotplug.
 - App windows as buffers: shown over Emacs windows, hidden when no window shows them, closed by killing the buffer.
-- Focus follows the selected window; a click selects an app's window.
-- Emacs keys and =erwm-mode-map= keys reach Emacs from apps.
+- Focus follows the selected window; a click selects an app's window; with =focus-follows-mouse=, pointing selects it.
+- Emacs keys and =erwm-mode-map= keys reach Emacs from apps; =erwm-passthrough-toggle= and fullscreen apps keep the Emacs keys (=erwm-fullscreen-passthrough=).
 - =display-buffer-alist= places apps; =erwm-app-match= names them exactly.
 - Floating apps as decoration-free frames with a border; dialogs, fixed-height and fixed-width apps, portal dialogs and picture-in-picture float at their own size, decided when they map (=erwm-floating-apps=); =erwm-floating-toggle=; move and resize with the mouse, from the nearest corner, with drag cursors.
 - =kill-emacs= ends the river session; =restart-emacs= keeps it.
@@ -493,7 +607,8 @@ Functions for configuration: =erwm-app-match= (a =display-buffer-alist= conditio
 - Input device settings with =erwm-input-config=, with touchpad defaults.
 - Kill ring and Wayland clipboard sync.
 - Session setup for D-Bus, systemd and =graphical-session.target=.
-- Screen sharing through xdg-desktop-portal-wlr, with Emacs as the chooser.
+- Screen sharing through xdg-desktop-portal-wlr, with Emacs as the chooser; apps kept out of a share (=erwm-screencast-blocked-apps=).
 - Emacs as the file chooser of the portal (=erwm-file-chooser=).
 - The Emacs server starts with =erwm-mode= (=erwm-server=).
 - Apps asked to draw no title bars (=erwm-app-decorations=).
+- Desktop batteries in =erwm-utils.el=: app launcher, open with an app, media keys over MPRIS, a floating scratchpad, editing an app's text field in Emacs, and Embark on an app's selection.
