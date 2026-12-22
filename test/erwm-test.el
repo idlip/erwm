@@ -46,6 +46,24 @@ Emacs."
            of (erwm--connection-objects connection)
            thereis (eq object-interface interface)))
 
+(ert-deftest erwm-test-load-adds-no-hooks-or-advice ()
+  "Loading erwm leaves the hooks and the advice of the session as they were."
+  (should
+   (equal "t"
+          (erwm-test--fresh-emacs-output
+           `(let* ((hooks '(kill-emacs-hook post-command-hook
+                            window-state-change-functions
+                            after-make-frame-functions
+                            delete-frame-functions
+                            kill-buffer-query-functions))
+                   (snapshot (lambda ()
+                               (list (mapcar #'symbol-value hooks)
+                                     (advice--p (symbol-function
+                                                 'save-buffers-kill-emacs)))))
+                   (before (funcall snapshot)))
+              (load ,erwm-test--source nil t)
+              (princ (equal before (funcall snapshot))))))))
+
 (ert-deftest erwm-test-load-binds-no-global-keys ()
   "Loading erwm leaves the global keymap unchanged."
   (should
@@ -2049,7 +2067,9 @@ repeat of the front are left out.  The text never goes back out."
           (erwm--clipboard-filter process (erwm-test--clipboard-line "next"))
           (should (equal kill-ring '("next" "héllo\nworld")))
           (should-not sent))
-      (delete-process process))))
+      (delete-process process)
+      (when-let* ((buffer (process-buffer process)))
+        (kill-buffer buffer)))))
 
 (ert-deftest erwm-test-clipboard-echo-of-a-kill ()
   "A kill that comes back from the clipboard without faces is no new entry."

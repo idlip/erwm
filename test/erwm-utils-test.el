@@ -231,6 +231,33 @@ the annotation of Foot."
   (should-not (erwm-utils-test--embark-target nil))
   (should-not (erwm-utils-test--embark-target "")))
 
+(ert-deftest erwm-utils-test-edit-reads-the-field-into-the-edit-buffer ()
+  "The command asks erwm for the focused field and opens its buffer with it."
+  (let (function)
+    (cl-letf (((symbol-function 'erwm-read-text-field)
+               (lambda (reader) (setq function reader))))
+      (erwm-utils-edit))
+    (should (eq function #'erwm-utils--edit-field))))
+
+(ert-deftest erwm-utils-test-edit-mode-shows-its-keys ()
+  "The edit buffer's header line names the keys that send and drop."
+  (with-temp-buffer
+    (erwm-utils-edit-mode)
+    (should (string-match-p "C-c C-c.*send.*C-c C-k.*drop"
+                            header-line-format))))
+
+(ert-deftest erwm-utils-test-edit-cancel-drops-the-buffer-and-sends-nothing ()
+  "C-c C-k kills the edit buffer and leaves the field alone."
+  (let ((buffer (generate-new-buffer "*erwm-edit*"))
+        (sent nil))
+    (cl-letf (((symbol-function 'erwm-insert-text)
+               (lambda (&rest arguments) (push arguments sent))))
+      (save-window-excursion
+        (pop-to-buffer buffer)
+        (erwm-utils-edit-cancel)))
+    (should-not (buffer-live-p buffer))
+    (should-not sent)))
+
 (defvar embark-target-finders)
 
 (ert-deftest erwm-utils-test-act-adds-the-finder-once-and-acts ()
