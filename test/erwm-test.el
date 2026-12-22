@@ -3457,6 +3457,79 @@ unlock.  The unlock sends focus again."
                (should (= 1 (count second 'enable)))
                (should-not (erwm--connection-focused connection))))))))))
 
+(ert-deftest erwm-test-passthrough-turns-emacs-keys-off ()
+  "A passthrough or fullscreen app takes the keys of `erwm-emacs-keys'.
+The keys of `erwm-mode-map' stay on, also when a key is in both.  The
+toggle fails while a fullscreen app has the keys already."
+  (let ((erwm-mode-map (define-keymap "s-d" #'ignore "C-h" #'ignore))
+        (erwm-emacs-keys '("C-x" "C-h"))
+        (erwm-fullscreen-passthrough t)
+        (old-title (frame-parameter (selected-frame) 'title))
+        (old-buffer (window-buffer (selected-window))))
+    (unwind-protect
+        (erwm-test--with-fake-compositor
+         (lambda (connection compositor)
+           (let ((manager (erwm-test--manager connection))
+                 (app #xff000004))
+             (cl-flet* ((finishes ()
+                          (cl-count (list manager (erwm-test--opcode
+                                                   'river-window-manager-v1
+                                                   'manage-finish))
+                                    (erwm-test--requests compositor)
+                                    :test #'equal))
+                        (manage ()
+                          (let ((before (finishes)))
+                            (erwm-test--send-event
+                             compositor manager 'river-window-manager-v1
+                             'manage-start)
+                            (erwm-test--wait (lambda ()
+                                               (> (finishes) before)))))
+                        (key (keysym)
+                          (car (seq-find (lambda (binding)
+                                           (= keysym (nth 1 binding)))
+                                         (erwm-test--key-bindings
+                                          compositor connection))))
+                        (count (keysym request)
+                          (length (erwm-test--request-arguments
+                                   compositor (key keysym)
+                                   'river-xkb-binding-v1 request)))
+                        (toggle ()
+                          (let ((erwm--connection connection))
+                            (with-current-buffer (get-buffer "shell - foot")
+                              (erwm-passthrough-toggle)))))
+               (erwm-test--send-event compositor manager
+                                      'river-window-manager-v1 'output
+                                      #xff000001)
+               (erwm-test--send-event compositor manager
+                                      'river-window-manager-v1 'seat
+                                      #xff000002)
+               (erwm-test--announce-frame connection compositor manager
+                                          #xff000003)
+               (erwm-test--announce-window compositor manager app "foot"
+                                           "shell")
+               (manage)
+               (should (= 1 (count ?x 'enable)))
+               (toggle)
+               (manage)
+               (should (= 1 (count ?x 'disable)))
+               (should (= 0 (count ?d 'disable)))
+               (should (= 0 (count ?h 'disable)))
+               (toggle)
+               (manage)
+               (should (= 2 (count ?x 'enable)))
+               (erwm-test--send-event compositor app 'river-window-v1
+                                      'fullscreen-requested nil)
+               (manage)
+               (manage)
+               (should (= 2 (count ?x 'disable)))
+               (should-error (toggle) :type 'user-error)
+               (setq erwm-fullscreen-passthrough nil)
+               (manage)
+               (should (= 3 (count ?x 'enable)))))))
+      (set-frame-parameter (selected-frame) 'title old-title)
+      (set-window-buffer (selected-window) old-buffer)
+      (erwm-test--kill-app-buffers))))
+
 (ert-deftest erwm-test-keys-of-removed-seat-never-enabled ()
   "A binding whose seat goes before the next manage sequence is not enabled.
 erwm destroyed it already, and river ends the connection on a request

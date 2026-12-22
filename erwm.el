@@ -282,7 +282,7 @@ its interface: erwm keeps window data in its own tables."
   (default-output nil
                   :documentation "Id of the output layer surfaces open on.")
   (locked nil :documentation "Non-nil while river has the session locked.")
-  (keys-off nil :documentation "Non-nil while erwm has its key bindings off.")
+  (key-state nil :documentation "Key bindings erwm turned off: nil, passthrough or locked.")
   (output-manager nil :documentation "Id of the zwlr_output_manager_v1 object.")
   (heads (make-hash-table)
          :documentation "The `erwm--head' of each zwlr_output_head_v1, by id.")
@@ -896,7 +896,9 @@ The record owns these facts; the buffer of an app links back to it."
   (told nil :documentation "Non-nil once erwm told it what it supports.")
   (fullscreen nil :documentation "Non-nil while the app should be fullscreen.")
   (fullscreen-output nil
-                     :documentation "Id of its fullscreen output in river."))
+                     :documentation "Id of its fullscreen output in river.")
+  (passthrough nil
+               :documentation "Non-nil when the user passes the Emacs keys to the app."))
 
 (defvar-local erwm--app nil
   "The `erwm--window' record of the app this buffer shows.")
@@ -2881,6 +2883,7 @@ from a timer, as a quit, so its request answers 1 (cancelled)."
 ;; Defined in the Commands section, with the user's options.
 (defvar erwm-mode-map)
 (defvar erwm-emacs-keys)
+(defvar erwm-fullscreen-passthrough)
 
 (defconst erwm--modifier-bits '((shift . 1) (control . 4) (meta . 8)
                                 (super . 64))
@@ -3014,32 +3017,76 @@ destroy with delete_id, and `erwm--on-delete-id' frees the id."
 (defun erwm--manage-keys (connection)
   "Enable the key bindings on CONNECTION that are not enabled yet.
 A binding whose seat went away before this manage sequence is gone
-from the table, and erwm destroyed it already.  While the session is
-locked, every binding is off (`erwm--follow-lock'); new ones are
-enabled with the rest when it unlocks."
-  (erwm--follow-lock connection)
-  (let ((keys (erwm--connection-keys connection)))
-    (unless (erwm--connection-locked connection)
-      (dolist (id (erwm--connection-new-keys connection))
-        (when (gethash id keys)
-          (erwm--send connection id 'enable)))
-      (setf (erwm--connection-new-keys connection) nil))))
+from the table, and erwm destroyed it already.  A binding that the key
+state keeps off (`erwm--follow-key-state') is enabled later, when the
+state changes."
+  (erwm--follow-key-state connection)
+  (let ((keys (erwm--connection-keys connection))
+        (state (erwm--connection-key-state connection)))
+    (dolist (id (erwm--connection-new-keys connection))
+      (when-let* ((key (gethash id keys))
+                  ((erwm--key-enabled-p state (cdr key))))
+        (erwm--send connection id 'enable)))
+    (setf (erwm--connection-new-keys connection) nil)))
 
-(defun erwm--follow-lock (connection)
-  "Turn every key binding on CONNECTION off while locked, on again after.
-river still matches bindings while the session is locked, and a match
-eats the key (matchXkbBinding in river/Seat.zig), so the lock screen
-would lose erwm's keys.  rau only ignores such presses (rau-be.el);
-erwm disables the bindings, and none stays on (owner's choice for
-v1).  enable and disable are window management state
+(defun erwm--key-state (connection)
+  "Return the key state of CONNECTION: locked, passthrough or nil.
+Locked turns every binding off.  Passthrough turns the keys of
+`erwm-emacs-keys' off, because the focused app takes them
+\(`erwm--passthrough-p')."
+  (cond ((erwm--connection-locked connection) 'locked)
+        ((erwm--passthrough-p (erwm--focus-target connection)) 'passthrough)))
+
+(defun erwm--passthrough-p (window)
+  "Return non-nil when the river WINDOW gets the keys of `erwm-emacs-keys'.
+It does when the user toggled that (`erwm-passthrough-toggle'), or
+while it is fullscreen and `erwm-fullscreen-passthrough' is set.  EXWM
+releases the keyboard of a fullscreen app the same way
+\(exwm-layout-fullscreen-release-keyboard in exwm-layout.el); unlike
+EXWM, erwm keeps no mode for it, because fullscreen decides."
+  (and window
+       (or (erwm--window-passthrough window)
+           (erwm--fullscreen-passthrough-p window))))
+
+(defun erwm--fullscreen-passthrough-p (window)
+  "Return non-nil when WINDOW is fullscreen now and gets the keys."
+  (and erwm-fullscreen-passthrough
+       (erwm--window-fullscreen-output window)))
+
+(defun erwm--prefix-key-p (event)
+  "Return non-nil when EVENT is a key of `erwm-emacs-keys' only.
+A key that `erwm-mode-map' binds too stays on in passthrough."
+  (and (member event (mapcar (lambda (key) (aref (key-parse key) 0))
+                             erwm-emacs-keys))
+       (not (lookup-key erwm-mode-map (vector event)))))
+
+(defun erwm--key-enabled-p (state event)
+  "Return non-nil when the binding of EVENT is on in the key STATE."
+  (pcase state
+    ('locked nil)
+    ('passthrough (not (erwm--prefix-key-p event)))
+    (_ t)))
+
+(defun erwm--follow-key-state (connection)
+  "Turn key bindings on CONNECTION off or on as the key state asks.
+While locked, river still matches bindings, and a match eats the key
+\(matchXkbBinding in river/Seat.zig), so the lock screen would lose
+erwm's keys.  rau only ignores such presses (rau-be.el); erwm
+disables the bindings, and none stays on (owner's choice for v1).  In
+passthrough only the keys of `erwm-emacs-keys' go off, so the app gets
+them.  enable and disable are window management state
 \(river_xkb_binding_v1)."
-  (let ((locked (erwm--connection-locked connection)))
-    (unless (eq locked (erwm--connection-keys-off connection))
-      (maphash (lambda (id _key)
-                 (unless (memq id (erwm--connection-new-keys connection))
-                   (erwm--send connection id (if locked 'disable 'enable))))
+  (let ((old (erwm--connection-key-state connection))
+        (new (erwm--key-state connection)))
+    (unless (eq old new)
+      (maphash (lambda (id key)
+                 (let ((was (erwm--key-enabled-p old (cdr key)))
+                       (now (erwm--key-enabled-p new (cdr key))))
+                   (unless (or (eq was now)
+                               (memq id (erwm--connection-new-keys connection)))
+                     (erwm--send connection id (if now 'enable 'disable)))))
                (erwm--connection-keys connection))
-      (setf (erwm--connection-keys-off connection) locked))))
+      (setf (erwm--connection-key-state connection) new))))
 
 (defun erwm--on-session-locked (connection _manager)
   "Note on CONNECTION that river locked the session.
@@ -3652,6 +3699,16 @@ so does reka (reka-intercept-prefixes)."
   :group 'erwm
   :package-version '(erwm . "0.1.0"))
 
+(defcustom erwm-fullscreen-passthrough t
+  "Non-nil passes the keys of `erwm-emacs-keys' to a fullscreen app.
+Emacs then does not take those keys from the app.  The keys of
+`erwm-mode-map' still reach Emacs, and one that opens the minibuffer
+ends the fullscreen, so Emacs shows.  EXWM has the same option
+\(exwm-layout-fullscreen-release-keyboard)."
+  :type 'boolean
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
 (defcustom erwm-floating-move-events '(s-down-mouse-1)
   "Mouse buttons that move a floating app while held down.
 Each is an Emacs mouse event with its modifiers, such as
@@ -3993,6 +4050,27 @@ fullscreen window of an output."
   (let ((layout (frame-parameter frame 'erwm-zoom)))
     (set-frame-parameter frame 'erwm-zoom nil)
     (set-window-configuration layout)))
+
+;;;###autoload
+(defun erwm-passthrough-toggle ()
+  "Pass the keys of `erwm-emacs-keys' to the app of this buffer, or end that.
+The keys of `erwm-mode-map' still reach Emacs, so bind this command
+there.  EXWM toggles its char-mode the same way
+\(exwm-input-toggle-keyboard).  A fullscreen app already gets the keys
+while `erwm-fullscreen-passthrough' is set, and this then fails, so the
+state never changes without a sign."
+  (interactive)
+  (unless erwm--connection
+    (user-error "erwm: Not running"))
+  (unless erwm--app
+    (user-error "erwm: Not an app buffer"))
+  (when (erwm--fullscreen-passthrough-p erwm--app)
+    (user-error "erwm: A fullscreen app gets the keys already"))
+  (cl-callf not (erwm--window-passthrough erwm--app))
+  (message "erwm: Passthrough %s"
+           (if (erwm--window-passthrough erwm--app) "on" "off"))
+  (erwm--send erwm--connection (erwm--connection-manager erwm--connection)
+              'manage-dirty))
 
 ;;;###autoload
 (defun erwm-floating-toggle ()

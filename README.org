@@ -161,6 +161,8 @@ While an app has the keyboard, river sends some keys to Emacs instead:
 (keymap-set erwm-mode-map "S-s-SPC" #'erwm-floating-toggle)
 #+end_src
 
+Passthrough: =erwm-passthrough-toggle= (bind it in =erwm-mode-map=) gives the app of the selected buffer the keys of =erwm-emacs-keys= until toggled again. A fullscreen app gets them too while =erwm-fullscreen-passthrough= is non-nil (default), as in EXWM. The keys of =erwm-mode-map= always reach Emacs, so a key such as the launcher ends the fullscreen and shows the minibuffer.
+
 After such a key, the Emacs frame keeps the keyboard until the key's command ends, so a whole key sequence (=C-x C-f=, a minibuffer prompt) reaches Emacs. Then the keyboard goes back to the app.
 
 Keys take effect at the next start of =erwm-mode=. A key river cannot send, such as a Hyper key or a mouse event, gives a warning and works only while Emacs has the keyboard. While the session is locked, these keys are off, so the lock screen gets every key.
@@ -379,6 +381,7 @@ erwm learned from other projects, and credits them in its docstrings: [[https://
 | =erwm-session-setup=          | t                                            | next start             |
 | =erwm-file-chooser=           | t                                            | next start             |
 | =erwm-server=                 | t                                            | next start             |
+| =erwm-fullscreen-passthrough= | t                                            | at once                |
 | =erwm-floating-apps=          | portal and zenity dialogs, picture-in-picture | for new apps           |
 | =erwm-app-decorations=        | nil                                          | for new windows        |
 
@@ -391,6 +394,7 @@ Face: =erwm-floating-border=. Keymap: =erwm-mode-map=. Hook: =erwm-mode-hook=. C
 | =erwm-mode=              | start or stop erwm                                |
 | =erwm-floating-toggle=   | float the selected buffer, or tile a floating one |
 | =erwm-fullscreen-toggle= | fullscreen an app, or zoom the frame              |
+| =erwm-passthrough-toggle= | pass the Emacs keys to the app, or end that      |
 | =erwm-output-set-scale=  | set a monitor's scale now                         |
 
 Functions for configuration: =erwm-app-match= (a =display-buffer-alist= condition), =erwm-display-buffer-floating= (a =display-buffer= action), =erwm-choose-screen-share= (the screen sharing chooser).
