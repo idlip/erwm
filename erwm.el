@@ -903,11 +903,22 @@ The record owns these facts; the buffer of an app links back to it."
 (defvar-local erwm--app nil
   "The `erwm--window' record of the app this buffer shows.")
 
+(defconst erwm--app-placeholder "This app is shown in another Emacs window.\n"
+  "The text of an app buffer; the app itself shows in its Emacs window.")
+
+(defvar-local erwm--app-pending nil
+  "Text inserted into this app buffer that has not gone to the app yet.")
+
 (define-derived-mode erwm-app-mode special-mode "App"
   "Major mode for the buffer of an app window.
 Killing the buffer asks the app to close, and the buffer goes away
-once the app has closed.  rau-mode in rau and exwm-mode in EXWM play
+once the app has closed.  Text inserted into the buffer, by `insert',
+`yank' or any other command, goes into the app instead
+\(`erwm--app-changed').  rau-mode in rau and exwm-mode in EXWM play
 the same part."
+  (setq buffer-read-only nil
+        buffer-undo-list t)
+  (add-hook 'after-change-functions #'erwm--app-changed nil t)
   (add-hook 'kill-buffer-query-functions #'erwm--kill-buffer-query nil t))
 
 (defun erwm--add-app-listeners (connection)
@@ -979,8 +990,8 @@ app buffer.  rau also shows its new buffers with `display-buffer'."
     (with-current-buffer buffer
       (erwm-app-mode)
       (setq erwm--app window)
-      (let ((inhibit-read-only t))
-        (insert "This app is shown in another Emacs window.\n")))
+      (let ((inhibit-modification-hooks t))
+        (insert erwm--app-placeholder)))
     (setf (erwm--window-buffer window) buffer)
     (display-buffer buffer (erwm--new-app-action window))))
 
@@ -3687,6 +3698,36 @@ river closing the connection first is the expected answer."
     (condition-case nil
         (erwm--roundtrip erwm--connection erwm--answer-seconds)
       (error nil))))
+
+(defun erwm--app-changed (beg end _length)
+  "Take the text inserted between BEG and END out of an app buffer.
+It goes to the app later, once, whatever the number of inserts in the
+command (`erwm--send-app-text'), and the buffer shows its placeholder
+again, as after a delete.  This never signals an error: Emacs clears
+a change hook that does (reset_var_on_error in insdel.c), and Emacs
+runs it with change hooks off, so the buffer work here starts no
+second call."
+  (let ((text (buffer-substring-no-properties beg end)))
+    (erase-buffer)
+    (insert erwm--app-placeholder)
+    (goto-char (min beg (point-max)))
+    (unless (string-empty-p text)
+      (unless erwm--app-pending
+        (run-at-time 0 nil #'erwm--send-app-text (current-buffer)))
+      (setq erwm--app-pending (concat erwm--app-pending text)))))
+
+(defun erwm--send-app-text (buffer)
+  "Insert the text waiting in the app BUFFER into the app.
+The app takes it only when it has the keyboard, which follows the
+selected window (`erwm--focus-target'), so BUFFER must show there:
+`erwm-insert-text' goes to the focused app, never to a chosen one."
+  (when (buffer-live-p buffer)
+    (let ((text (buffer-local-value 'erwm--app-pending buffer)))
+      (with-current-buffer buffer
+        (setq erwm--app-pending nil))
+      (unless (eq buffer (window-buffer (selected-window)))
+        (user-error "erwm: Select the app's window to insert into it"))
+      (erwm-insert-text text))))
 
 ;;;; Commands
 

@@ -3872,5 +3872,111 @@ Return (SENT PROBLEMS): the requests and what the done function got."
                    '(((60 destroy))
                      ("erwm: The text field changed; nothing replaced"))))))
 
+(defun erwm-test--with-app-buffer (function)
+  "Call FUNCTION in an app buffer shown in the selected window.
+Return the texts `erwm-insert-text' got meanwhile."
+  (let ((buffer (generate-new-buffer "*erwm-app*"))
+        (sent nil))
+    (unwind-protect
+        (save-window-excursion
+          (with-current-buffer buffer
+            (erwm-app-mode)
+            (let ((inhibit-modification-hooks t))
+              (insert erwm--app-placeholder)))
+          (switch-to-buffer buffer)
+          (cl-letf (((symbol-function 'erwm-insert-text)
+                     (lambda (text &rest _) (push text sent))))
+            (with-current-buffer buffer
+              (funcall function))
+            (accept-process-output nil 0.05))
+          (nreverse sent))
+      (kill-buffer buffer))))
+
+(ert-deftest erwm-test-app-buffer-insert-goes-to-the-app ()
+  "Inserts in one command reach the app as one text; the buffer is unchanged."
+  (let (contents)
+    (should (equal (erwm-test--with-app-buffer
+                    (lambda ()
+                      (insert "a")
+                      (insert "é" "b")
+                      (setq contents (buffer-string))))
+                   '("aéb")))
+    (should (equal contents erwm--app-placeholder))))
+
+(ert-deftest erwm-test-app-buffer-yank-goes-to-the-app ()
+  "`yank' and `insert-for-yank' put text into the app."
+  (let ((kill-ring nil))
+    (kill-new "yanked")
+    (should (equal (erwm-test--with-app-buffer
+                    (lambda ()
+                      (yank)
+                      (should (equal (buffer-string) erwm--app-placeholder))))
+                   '("yanked")))
+    (should (equal (erwm-test--with-app-buffer
+                    (lambda () (insert-for-yank "more")))
+                   '("more")))))
+
+(ert-deftest erwm-test-app-buffer-other-changes-restore-the-placeholder ()
+  "A delete or replace sends nothing and leaves the placeholder."
+  (let (contents)
+    (should-not (erwm-test--with-app-buffer
+                 (lambda ()
+                   (delete-region 1 5)
+                   (push (buffer-string) contents)
+                   (goto-char 1)
+                   (re-search-forward "app")
+                   (replace-match "")
+                   (push (buffer-string) contents)
+                   (erase-buffer)
+                   (push (buffer-string) contents))))
+    (should (equal contents (make-list 3 erwm--app-placeholder)))))
+
+(ert-deftest erwm-test-app-buffer-keeps-working-after-many-changes ()
+  "The hook stays: later inserts still go to the app."
+  (should (equal (erwm-test--with-app-buffer
+                  (lambda ()
+                    (delete-region 1 3)
+                    (insert "x")
+                    (accept-process-output nil 0.05)
+                    (insert "y")))
+                 '("x" "y"))))
+
+(ert-deftest erwm-test-app-buffer-refuses-when-not-in-the-selected-window ()
+  "Text for an app that is not in the selected window goes nowhere."
+  (let ((buffer (generate-new-buffer "*erwm-app*"))
+        (sent nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'erwm-insert-text)
+                   (lambda (text &rest _) (push text sent))))
+          (with-current-buffer buffer
+            (erwm-app-mode)
+            (insert "x"))
+          (should-error (erwm--send-app-text buffer) :type 'user-error)
+          (should-not sent)
+          (should-not (buffer-local-value 'erwm--app-pending buffer))
+          (should (equal (with-current-buffer buffer (buffer-string))
+                         erwm--app-placeholder)))
+      (kill-buffer buffer))))
+
+(ert-deftest erwm-test-app-buffer-is-writable-without-undo ()
+  "An app buffer takes inserts, and keeps no undo list for its placeholder."
+  (let ((buffer (generate-new-buffer "*erwm-app*")))
+    (unwind-protect
+        (with-current-buffer buffer
+          (should-not (eq buffer-undo-list t))
+          (erwm-app-mode)
+          (should-not buffer-read-only)
+          (should (eq buffer-undo-list t)))
+      (kill-buffer buffer))))
+
+(ert-deftest erwm-test-app-buffer-killed-before-the-text-is-sent ()
+  "Text for an app buffer that is gone is dropped without an error."
+  (let ((buffer (generate-new-buffer "*erwm-app*")))
+    (with-current-buffer buffer
+      (erwm-app-mode)
+      (insert "x"))
+    (kill-buffer buffer)
+    (should-not (erwm--send-app-text buffer))))
+
 (provide 'erwm-test)
 ;;; erwm-test.el ends here
