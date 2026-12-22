@@ -3492,14 +3492,18 @@ focus (`erwm--manage-focus')."
   "Give the keyboard back once the command of a global key has ended.
 `post-command-hook' runs this after each command.  The key's work
 goes on while a key waits in `unread-command-events', while a prefix
-argument waits for its command, and inside a recursive edit, such as
-the minibuffer.  A manage sequence then moves focus, only when it
-changes.  rau gives focus back on the same conditions
+argument waits for its command, inside a recursive edit, such as the
+minibuffer, and while a transient keymap waits for its next key, as a
+transient menu or `repeat-mode' sets up: `set-transient-map' and
+transient.el push it on `overriding-terminal-local-map' and pop it
+before the command that leaves.  A manage sequence then moves focus,
+only when it changes.  rau gives focus back on the same conditions
 \(rau--recover-focus-after-binding-pressed in rau.el); erwm adds the
-prefix argument."
+prefix argument and the transient keymap."
   (when-let* ((connection erwm--connection)
               ((erwm--connection-keyboard-held connection))
               ((not (or unread-command-events prefix-arg
+                        overriding-terminal-local-map
                         (> (recursion-depth) 0)))))
     (setf (erwm--connection-keyboard-held connection) nil)
     (unless (eq (erwm--focus-target connection)

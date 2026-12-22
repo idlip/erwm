@@ -3508,6 +3508,8 @@ Then a manage sequence gives them back to the app."
                  (erwm--release-keyboard))
                (cl-letf (((symbol-function 'recursion-depth) (lambda () 1)))
                  (erwm--release-keyboard))
+               (let ((overriding-terminal-local-map (make-sparse-keymap)))
+                 (erwm--release-keyboard))
                (should (erwm--connection-keyboard-held connection))
                (erwm--release-keyboard))
              (should-not (erwm--connection-keyboard-held connection))
