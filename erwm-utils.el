@@ -227,6 +227,44 @@
   (interactive)
   (erwm-utils--media "Previous"))
 
+(defcustom erwm-utils-scratchpad (rx bos "*scratch*" eos)
+  "The buffer of `erwm-utils-scratchpad-toggle', a `buffer-match-p' condition.
+For an app, use (erwm-app-match :app-id \"scratchpad\") here and
+\"foot --app-id=scratchpad\" in `erwm-utils-scratchpad-function'."
+  :type 'buffer-predicate
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+(defcustom erwm-utils-scratchpad-function #'get-scratch-buffer-create
+  "Make the scratchpad when no buffer matches: a function or a shell command.
+A function returns the buffer, or nil when it comes later.  Add the
+app id of a command to `erwm-floating-apps' so that the app floats."
+  :type '(choice (function-item get-scratch-buffer-create)
+                 (string :tag "Shell command")
+                 function)
+  :group 'erwm
+  :package-version '(erwm . "0.1.0"))
+
+;;;###autoload
+(defun erwm-utils-scratchpad-toggle (&optional buffer)
+  "Hide the scratchpad, float it, or make it; with a prefix, BUFFER becomes it."
+  (interactive (list (and current-prefix-arg
+                          (read-buffer "Scratchpad buffer: " (current-buffer) t))))
+  (when buffer
+    (let ((chosen (get-buffer buffer)))
+      (setq erwm-utils-scratchpad
+            (lambda (candidate &rest _) (eq (get-buffer candidate) chosen)))))
+  (let* ((make erwm-utils-scratchpad-function)
+         (buffer (or (car (match-buffers erwm-utils-scratchpad))
+                     (and (functionp make) (funcall make))))
+         (window (and buffer (get-buffer-window buffer t))))
+    (cond (window (quit-window nil window))
+          (buffer (pop-to-buffer buffer '(erwm-display-buffer-floating)))
+          ((functionp make))
+          ((not (executable-find (car (split-string make))))
+           (user-error "erwm-utils: The scratchpad needs %s" make))
+          (t (erwm-utils--run make)))))
+
 (defvar-local erwm-utils--edit-field nil
   "The text field this buffer edits, from `erwm-read-text-field'.")
 

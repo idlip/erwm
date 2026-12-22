@@ -263,6 +263,97 @@ A STATUS of error fails to answer.  Answer INPUT when asked.  Return
                   "--eval" "(progn (require 'erwm-utils) (princ (featurep 'dbus)))")
     (should (equal (buffer-string) "nil"))))
 
+(defun erwm-utils-test--toggle (condition make)
+  "Run `erwm-utils-scratchpad-toggle' with CONDITION and MAKE.
+Return (FLOATED RAN): the arguments of `pop-to-buffer' and the command run."
+  (let ((erwm-utils-scratchpad condition)
+        (erwm-utils-scratchpad-function make)
+        floated ran)
+    (cl-letf (((symbol-function 'pop-to-buffer)
+               (lambda (&rest arguments) (setq floated arguments)))
+              ((symbol-function 'erwm-utils--run)
+               (lambda (command) (setq ran command)))
+              ((symbol-function 'executable-find)
+               (lambda (program) (equal program "pad-app"))))
+      (erwm-utils-scratchpad-toggle))
+    (list floated ran)))
+
+(ert-deftest erwm-utils-test-scratchpad-hides-a-shown-buffer ()
+  "A shown scratchpad leaves its window and stays alive."
+  (let ((buffer (get-buffer-create "pad")))
+    (unwind-protect
+        (save-window-excursion
+          (display-buffer buffer '(display-buffer-pop-up-window))
+          (erwm-utils-test--toggle (rx bos "pad" eos) #'ignore)
+          (should-not (get-buffer-window buffer t))
+          (should (buffer-live-p buffer)))
+      (kill-buffer buffer))))
+
+(ert-deftest erwm-utils-test-scratchpad-floats-a-hidden-or-made-buffer ()
+  "A hidden scratchpad floats; one that is missing is made, then floats."
+  (let ((buffer (get-buffer-create "pad"))
+        (made (generate-new-buffer "made")))
+    (unwind-protect
+        (progn
+          (should (equal (erwm-utils-test--toggle (rx bos "pad" eos) #'ignore)
+                         (list (list buffer '(erwm-display-buffer-floating)) nil)))
+          (should (equal (car (erwm-utils-test--toggle (rx bos "none" eos)
+                                                       (lambda () made)))
+                         (list made '(erwm-display-buffer-floating)))))
+      (kill-buffer buffer)
+      (kill-buffer made))))
+
+(ert-deftest erwm-utils-test-scratchpad-default-is-scratch ()
+  "By default the scratchpad is *scratch*, made again when it is gone."
+  (let ((old (get-buffer-create "*scratch*")))
+    (with-current-buffer old (rename-buffer "old scratch"))
+    (unwind-protect
+        (let* ((condition (eval (car (get 'erwm-utils-scratchpad
+                                          'standard-value))))
+               (floated (car (erwm-utils-test--toggle
+                              condition
+                              (eval (car (get 'erwm-utils-scratchpad-function
+                                              'standard-value)))))))
+          (should (equal (buffer-name (car floated)) "*scratch*"))
+          (should (equal (match-buffers condition) (list (car floated))))
+          (should (eq (buffer-local-value 'major-mode (car floated))
+                      initial-major-mode))
+          (kill-buffer (car floated)))
+      (with-current-buffer old (rename-buffer "*scratch*")))))
+
+(ert-deftest erwm-utils-test-scratchpad-prefix-picks-a-buffer ()
+  "A prefix asks for a buffer, which stays the scratchpad when renamed."
+  (let ((erwm-utils-scratchpad (rx bos "pad" eos))
+        (erwm-utils-scratchpad-function #'ignore)
+        (pad (get-buffer-create "pad"))
+        (other (get-buffer-create "other"))
+        asked floated)
+    (unwind-protect
+        (cl-letf (((symbol-function 'read-buffer)
+                   (lambda (&rest _) (setq asked t) "other"))
+                  ((symbol-function 'pop-to-buffer)
+                   (lambda (buffer &rest _) (setq floated buffer))))
+          (call-interactively #'erwm-utils-scratchpad-toggle)
+          (should-not asked)
+          (should (eq floated pad))
+          (let ((current-prefix-arg '(4)))
+            (call-interactively #'erwm-utils-scratchpad-toggle))
+          (should asked)
+          (should (eq floated other))
+          (with-current-buffer other (rename-buffer "renamed"))
+          (should (equal (match-buffers erwm-utils-scratchpad) (list other))))
+      (kill-buffer pad)
+      (kill-buffer other))))
+
+(ert-deftest erwm-utils-test-scratchpad-starts-an-app-command ()
+  "A command starts the app; a missing program or a nil function runs nothing."
+  (should (equal (erwm-utils-test--toggle (rx bos "none" eos) "pad-app --big")
+                 '(nil "pad-app --big")))
+  (should-error (erwm-utils-test--toggle (rx bos "none" eos) "missing --x")
+                :type 'user-error)
+  (should (equal (erwm-utils-test--toggle (rx bos "none" eos) #'ignore)
+                 '(nil nil))))
+
 (defun erwm-utils-test--edit (field)
   "Open the edit buffer for FIELD; return (TEXT POINT FIELD) and kill it."
   (save-window-excursion
