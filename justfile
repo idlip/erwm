@@ -29,10 +29,15 @@ try:
     test -n "$WAYLAND_DISPLAY"
     timeout 1800 river -no-xwayland -c 'emacs -Q -L . -l docs/try.el; kill $PPID' 2>&1 | tee docs/run.log
 
-# Run the ERT tests.
+# Run the ERT tests; a .elc older than its .el is not loaded.
 test:
-    emacs --batch -Q -L . -l test/erwm-test.el -l test/erwm-utils-test.el \
+    emacs --batch -Q -L . --eval '(setq load-prefer-newer t)' \
+        -l test/erwm-test.el -l test/erwm-utils-test.el \
         -f ert-run-tests-batch-and-exit
+
+# Byte-compile in place, so a :load-path setup loads erwm compiled.
+compile:
+    emacs --batch -Q -L . -f batch-byte-compile erwm-protocol.el erwm.el erwm-utils.el
 
 # Write the config blocks of README.org to etc/ and share/.
 tangle:
@@ -49,7 +54,7 @@ check: && test
     set -euo pipefail
     package_directory=$(mktemp -d)
     generated_directory=$(mktemp -d)
-    trap 'rm -f ./*.elc; rm -rf "$package_directory" "$generated_directory"' EXIT
+    trap 'rm -rf "$package_directory" "$generated_directory"' EXIT
     emacs --batch -Q -l protocol/generate.el \
         --eval "(erwm-generate-protocol-file \"$generated_directory/erwm-protocol.el\")"
     diff -u erwm-protocol.el "$generated_directory/erwm-protocol.el" \
@@ -59,7 +64,7 @@ check: && test
     for directory in etc share; do diff -ru "$directory" "$generated_directory/$directory" \
         || { echo "$directory/ is stale: run just tangle"; exit 1; }; done
     emacs --batch -Q -L . --eval '(setq byte-compile-error-on-warn t)' \
-        -f batch-byte-compile erwm.el erwm-protocol.el erwm-utils.el
+        -f batch-byte-compile erwm-protocol.el erwm.el erwm-utils.el
     for file in erwm.el erwm-protocol.el erwm-utils.el; do
         checkdoc=$(emacs --batch -Q --eval "(checkdoc-file \"$file\")" 2>&1)
         [ -z "$checkdoc" ] || { echo "$checkdoc"; exit 1; }
