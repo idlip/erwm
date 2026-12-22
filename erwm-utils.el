@@ -198,5 +198,30 @@ A terminal sends no text, so its buffer starts with PRIMARY."
   (interactive)
   (quit-window t))
 
+(defun erwm-utils-embark-target ()
+  "Target the app's PRIMARY selection in an app buffer, for `embark-act'.
+Never a `region' target: its actions edit the buffer, which means the app."
+  (when-let* (((derived-mode-p 'erwm-app-mode))
+              (text (erwm-utils--primary))
+              ((not (string-empty-p text))))
+    (cons (cond ((string-match-p (rx bos (or "http" "https" "ftp") "://"
+                                     (+ (not space)) eos)
+                                 text)
+                 'url)
+                ((file-exists-p (expand-file-name text)) 'file)
+                (t 'general))
+          text)))
+
+(defvar embark-target-finders)
+(declare-function embark-act "embark" (&optional arg))
+
+;;;###autoload
+(defun erwm-utils-act ()
+  "Run `embark-act', which targets an app's selection in an app buffer."
+  (interactive)
+  (require 'embark)
+  (add-to-list 'embark-target-finders #'erwm-utils-embark-target)
+  (embark-act))
+
 (provide 'erwm-utils)
 ;;; erwm-utils.el ends here

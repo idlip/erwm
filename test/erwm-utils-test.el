@@ -201,5 +201,51 @@ the annotation of Foot."
               (should (eq (window-buffer) buffer))
               (kill-buffer buffer))))))))
 
+(defun erwm-utils-test--embark-target (primary &optional mode)
+  "Return the Embark target for PRIMARY in a buffer in MODE, app mode by default."
+  (with-temp-buffer
+    (funcall (or mode #'erwm-app-mode))
+    (cl-letf (((symbol-function 'erwm-utils--primary) (lambda () primary)))
+      (erwm-utils-embark-target))))
+
+(ert-deftest erwm-utils-test-embark-target-types ()
+  "The selection is a url, an existing file or general text; never a region."
+  (let ((file (make-temp-file "erwm-utils-test-")))
+    (unwind-protect
+        (progn
+          (should (equal (erwm-utils-test--embark-target "https://a.org/x?y=1")
+                         '(url . "https://a.org/x?y=1")))
+          (should (equal (erwm-utils-test--embark-target file)
+                         (cons 'file file)))
+          (should (equal (erwm-utils-test--embark-target "two words")
+                         '(general . "two words")))
+          (should (equal (erwm-utils-test--embark-target "see https://a.org")
+                         '(general . "see https://a.org")))
+          (should (equal (erwm-utils-test--embark-target (concat file "x"))
+                         (cons 'general (concat file "x")))))
+      (delete-file file))))
+
+(ert-deftest erwm-utils-test-embark-target-needs-an-app-buffer-and-text ()
+  "No target outside an app buffer, or when nothing is selected."
+  (should-not (erwm-utils-test--embark-target "text" #'text-mode))
+  (should-not (erwm-utils-test--embark-target nil))
+  (should-not (erwm-utils-test--embark-target "")))
+
+(defvar embark-target-finders)
+
+(ert-deftest erwm-utils-test-act-adds-the-finder-once-and-acts ()
+  "Each call runs `embark-act'; the finder joins the list once, in front."
+  (let ((embark-target-finders '(other))
+        (acted 0))
+    (unwind-protect
+        (cl-letf (((symbol-function 'embark-act)
+                   (lambda (&rest _) (cl-incf acted))))
+          (provide 'embark)
+          (erwm-utils-act)
+          (erwm-utils-act))
+      (setq features (delq 'embark features)))
+    (should (= acted 2))
+    (should (equal embark-target-finders '(erwm-utils-embark-target other)))))
+
 (provide 'erwm-utils-test)
 ;;; erwm-utils-test.el ends here
