@@ -33,6 +33,15 @@ erwm is not on MELPA yet. Clone the repository and add it to the load path:
 (require 'erwm)
 #+end_src
 
+Or let =use-package= clone it:
+
+#+begin_src emacs-lisp
+(use-package erwm
+  :vc (:url "https://github.com/idlip/erwm" :rev :newest))
+#+end_src
+
+Keep =:rev :newest=: without it, =use-package= installs the last commit that changed the =Version:= line of =erwm.el=, which is far behind the latest one.
+
 Loading erwm binds no keys and starts nothing.
 
 * System setup
