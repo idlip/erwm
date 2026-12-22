@@ -284,6 +284,8 @@ its interface: erwm keeps window data in its own tables."
   (locked nil :documentation "Non-nil while river has the session locked.")
   (key-state nil :documentation "Key bindings erwm turned off: nil, passthrough or locked.")
   (output-manager nil :documentation "Id of the zwlr_output_manager_v1 object.")
+  (saved-frames (make-hash-table :test #'equal)
+                :documentation "Window state of each monitor's deleted frame.")
   (heads (make-hash-table)
          :documentation "The `erwm--head' of each zwlr_output_head_v1, by id.")
   (mode-sizes (make-hash-table)
@@ -1236,7 +1238,9 @@ src/lib.rs)."
                (erwm--link-frame connection window)))
            (erwm--connection-windows connection))
   (maphash (lambda (_id output)
-             (erwm--place-frame connection output))
+             (erwm--place-frame connection output)
+             (when-let* ((window (erwm--output-window output)))
+               (erwm--note-monitor connection output window)))
            (erwm--connection-outputs connection))
   (maphash (lambda (_id window)
              (let ((frame (erwm--window-frame window)))
@@ -1378,8 +1382,61 @@ outside the manage sequence."
                             (not (frame-parameter frame 'erwm-floating))
                             (cdr (erwm--emacs-frames)))
                    (setf (erwm--window-frame window) nil)
+                   (erwm--save-frame connection frame)
                    (run-at-time 0 nil #'delete-frame frame t))))
              (erwm--connection-windows connection))))
+
+(defun erwm--note-monitor (connection output window)
+  "Tell the frame of WINDOW which monitor OUTPUT on CONNECTION shows.
+The frame parameter erwm-monitor keeps the name, because the output
+is gone by the time erwm deletes the frame (`erwm--retire-frames').
+A frame erwm just made, which has no name yet, gets the state of the
+last frame of that monitor (`erwm--restore-frame').  A frame the user
+had before erwm started is never restored over."
+  (let ((frame (erwm--window-frame window))
+        (monitor (erwm--output-monitor connection output)))
+    (when (and frame monitor
+               (not (equal monitor (frame-parameter frame 'erwm-monitor))))
+      (let ((fresh (not (frame-parameter frame 'erwm-monitor)))
+            (saved (erwm--connection-saved-frames connection)))
+        (set-frame-parameter frame 'erwm-monitor monitor)
+        (when (and fresh (frame-parameter frame 'erwm-made)
+                   (gethash monitor saved))
+          (run-at-time 0 nil #'erwm--restore-frame frame
+                       (prog1 (gethash monitor saved)
+                         (remhash monitor saved))))))))
+
+(defun erwm--save-frame (connection frame)
+  "Keep the window state of FRAME on CONNECTION under its monitor's name.
+Only in memory: it lasts until Emacs exits.  A frame without a monitor
+name, because river never named its output, is not kept."
+  (when-let* ((monitor (frame-parameter frame 'erwm-monitor)))
+    (puthash monitor (window-state-get (frame-root-window frame) t)
+             (erwm--connection-saved-frames connection))))
+
+(defun erwm--restore-frame (frame state)
+  "Put the window STATE, saved from a frame, into the live FRAME.
+A buffer that is gone shows *scratch* instead (`erwm--revive-state').
+An app whose buffer lives comes back, because erwm keeps an app's
+buffer while the app runs; the selected window is left alone."
+  (when (frame-live-p frame)
+    (get-scratch-buffer-create)
+    (save-selected-window
+      (window-state-put (erwm--revive-state state)
+                        (frame-root-window frame) 'safe))))
+
+(defun erwm--revive-state (state)
+  "Return the window STATE with *scratch* for each buffer that is gone.
+`window-state-put' would delete such a window, or show another buffer
+when `window-restore-killed-buffer-windows' says so.  The state names a
+buffer in a (buffer NAME ...) entry (`window-state-get')."
+  (cond ((and (eq (car-safe state) 'buffer) (stringp (cadr state))
+              (not (get-buffer (cadr state))))
+         (cl-list* 'buffer "*scratch*" (cddr state)))
+        ((consp state)
+         (cons (erwm--revive-state (car state))
+               (erwm--revive-state (cdr state))))
+        (t state)))
 
 (defun erwm--place-window (window x y width height)
   "Give WINDOW the box at X Y of WIDTH and HEIGHT, and show it.
