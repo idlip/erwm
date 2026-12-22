@@ -176,6 +176,57 @@
     (erwm-utils--run (or (cadr (assoc choice apps))
                          (concat choice " " (shell-quote-argument target))))))
 
+(declare-function dbus-list-names "dbus" (bus))
+(declare-function dbus-get-property "dbus" (bus service path interface property))
+(declare-function dbus-call-method "dbus" (bus service path interface method
+                                               &rest args))
+
+(defun erwm-utils--media-player ()
+  "Return the MPRIS player to use; ask when more than one plays, or none does."
+  (require 'dbus)
+  (let* ((prefix "org.mpris.MediaPlayer2.")
+         (players (seq-filter (lambda (name) (string-prefix-p prefix name))
+                              (dbus-list-names :session)))
+         (playing (seq-filter
+                   (lambda (name)
+                     (equal (with-demoted-errors "erwm-utils: %S"
+                              (dbus-get-property
+                               :session name "/org/mpris/MediaPlayer2"
+                               "org.mpris.MediaPlayer2.Player" "PlaybackStatus"))
+                            "Playing"))
+                   players))
+         (choices (or playing players)))
+    (cond ((null choices) (user-error "erwm-utils: No media player on the bus"))
+          ((cdr choices)
+           (let ((names (mapcar (lambda (name) (substring name (length prefix)))
+                                choices)))
+             (concat prefix (completing-read "Media player: " names nil t nil nil
+                                             (car names)))))
+          (t (car choices)))))
+
+(defun erwm-utils--media (method)
+  "Call the MPRIS Player METHOD of the player to use."
+  (dbus-call-method :session (erwm-utils--media-player) "/org/mpris/MediaPlayer2"
+                    "org.mpris.MediaPlayer2.Player" method :timeout 1000))
+
+;;;###autoload
+(defun erwm-utils-media-play-pause ()
+  "Play or pause the media player."
+  (interactive)
+  (erwm-utils--media "PlayPause"))
+
+;;;###autoload
+(defun erwm-utils-media-next ()
+  "Skip to the next track."
+  (interactive)
+  (erwm-utils--media "Next"))
+
+;;;###autoload
+(defun erwm-utils-media-previous ()
+  "Skip to the previous track."
+  (interactive)
+  (erwm-utils--media "Previous"))
+
 (defvar-local erwm-utils--edit-field nil
   "The text field this buffer edits, from `erwm-read-text-field'.")
 

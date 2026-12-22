@@ -8,6 +8,9 @@
 
 (require 'ert)
 (require 'cl-lib)
+;; Loaded before any stub: a first load inside `cl-letf' would bring the
+;; real functions back.
+(require 'dbus)
 (require 'erwm-utils)
 
 (defun erwm-utils-test--with-files (files function)
@@ -192,6 +195,73 @@ Return (COMMAND CHOICES PROMPT): what ran, the names offered, the prompt."
   "Without xdg-mime the file type is a clear error."
   (cl-letf (((symbol-function 'executable-find) #'ignore))
     (should-error (erwm-utils--file-type "/etc/hosts") :type 'user-error)))
+
+(defun erwm-utils-test--media (players input)
+  "Run `erwm-utils-media-next' with PLAYERS, a list of (NAME . STATUS).
+A STATUS of error fails to answer.  Answer INPUT when asked.  Return
+\(CALL CHOICES): the D-Bus call made and the names offered, or nil."
+  (let (call choices)
+    (cl-letf (((symbol-function 'dbus-list-names)
+               (lambda (_bus) (cons "org.freedesktop.Notifications"
+                                    (mapcar #'car players))))
+              ((symbol-function 'dbus-get-property)
+               (lambda (_bus name &rest _)
+                 (let ((status (alist-get name players nil nil #'equal)))
+                   (if (eq status 'error)
+                       (signal 'dbus-error '("No reply"))
+                     status))))
+              ((symbol-function 'dbus-call-method)
+               (lambda (&rest arguments) (setq call arguments)))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt names &rest _) (setq choices names) input)))
+      (let ((inhibit-message t))
+        (erwm-utils-media-next)))
+    (list call choices)))
+
+(ert-deftest erwm-utils-test-media-takes-the-one-playing-player ()
+  "The one player that plays gets the call, with a time limit, unasked."
+  (should (equal (erwm-utils-test--media
+                  '(("org.mpris.MediaPlayer2.mpv" . "Paused")
+                    ("org.mpris.MediaPlayer2.broken" . error)
+                    ("org.mpris.MediaPlayer2.firefox.instance_1" . "Playing"))
+                  nil)
+                 '((:session "org.mpris.MediaPlayer2.firefox.instance_1"
+                             "/org/mpris/MediaPlayer2"
+                             "org.mpris.MediaPlayer2.Player" "Next" :timeout 1000)
+                   nil)))
+  (should (equal (cadr (car (erwm-utils-test--media
+                             '(("org.mpris.MediaPlayer2.mpv" . "Paused")) nil)))
+                 "org.mpris.MediaPlayer2.mpv")))
+
+(ert-deftest erwm-utils-test-media-asks-when-several-could-be-meant ()
+  "Several playing players, or several and none playing, are asked for."
+  (should (equal (erwm-utils-test--media
+                  '(("org.mpris.MediaPlayer2.mpv" . "Playing")
+                    ("org.mpris.MediaPlayer2.vlc" . "Paused")
+                    ("org.mpris.MediaPlayer2.spotify" . "Playing"))
+                  "spotify")
+                 '((:session "org.mpris.MediaPlayer2.spotify"
+                             "/org/mpris/MediaPlayer2"
+                             "org.mpris.MediaPlayer2.Player" "Next" :timeout 1000)
+                   ("mpv" "spotify"))))
+  (should (equal (cadr (erwm-utils-test--media
+                        '(("org.mpris.MediaPlayer2.mpv" . "Paused")
+                          ("org.mpris.MediaPlayer2.vlc" . "Stopped"))
+                        "vlc"))
+                 '("mpv" "vlc"))))
+
+(ert-deftest erwm-utils-test-media-without-player-is-an-error ()
+  "No player on the bus is a clear error."
+  (should-error (erwm-utils-test--media nil nil) :type 'user-error))
+
+(ert-deftest erwm-utils-test-load-leaves-dbus-unloaded ()
+  "Loading erwm-utils does not load dbus, which connects to the buses."
+  (with-temp-buffer
+    (call-process (expand-file-name invocation-name invocation-directory)
+                  nil t nil "-Q" "--batch"
+                  "-L" (file-name-directory (locate-library "erwm-utils"))
+                  "--eval" "(progn (require 'erwm-utils) (princ (featurep 'dbus)))")
+    (should (equal (buffer-string) "nil"))))
 
 (defun erwm-utils-test--edit (field)
   "Open the edit buffer for FIELD; return (TEXT POINT FIELD) and kill it."
