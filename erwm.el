@@ -4,7 +4,7 @@
 
 ;; Author: Dilip | Zororg
 ;; Assisted-by: Claude:claude-opus-5-5
-;; Version: 0.1.0
+;; Version: 0.2.0
 ;; Package-Requires: ((emacs "31.1"))
 ;; Keywords: frames, unix
 ;; URL: https://github.com/idlip/erwm
@@ -140,7 +140,7 @@ and Emacs reads the rest itself.  Bind erwm's own commands in
 so does reka (reka-intercept-prefixes)."
   :type '(repeat key)
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defcustom erwm-fullscreen-passthrough t
   "Non-nil passes the keys of `erwm-emacs-keys' to a fullscreen app.
@@ -150,7 +150,7 @@ ends the fullscreen, so Emacs shows.  EXWM has the same option
 \(exwm-layout-fullscreen-release-keyboard)."
   :type 'boolean
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defcustom erwm-floating-move-events '(s-down-mouse-1)
   "Mouse buttons that move a floating app while held down.
@@ -161,7 +161,7 @@ sees it.  EXWM has the same kind of option (exwm-input-move-event).
 A change takes effect at the next start of `erwm-mode'."
   :type '(repeat symbol)
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defcustom erwm-floating-resize-events '(s-down-mouse-3 M-s-down-mouse-1)
   "Mouse buttons that resize a floating app while held down.
@@ -173,7 +173,7 @@ EXWM has the same kind of option (exwm-input-resize-event).  A change
 takes effect at the next start of `erwm-mode'."
   :type '(repeat symbol)
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defface erwm-floating-border '((t :inherit child-frame-border))
   "Face of the border around a floating app; only its background counts.
@@ -181,14 +181,14 @@ It inherits `child-frame-border', so a theme that colours that border
 colours this one too.  When it has no background, erwm uses the
 foreground of `window-divider'."
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defcustom erwm-floating-border-width 2
   "Width of the border around a floating app, in logical pixels.
 0 draws none.  A change takes effect when a float is placed again."
   :type 'natnum
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defcustom erwm-output-config nil
   "Settings of each monitor, as an alist of (OUTPUT . PLIST).
@@ -201,7 +201,7 @@ work.  EWM has an option of the same shape (ewm-output-config)."
   :type '(alist :key-type (string :tag "Output")
                 :value-type (plist :options ((:scale number))))
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defcustom erwm-input-config '((touchpad :tap t :natural-scroll t :dwt t))
   "Settings of input devices, as an alist of (DEVICE . PLIST).
@@ -265,7 +265,7 @@ shape (ewm-input-config)."
          (when erwm--connection
            (erwm--configure-input-devices erwm--connection)))
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defcustom erwm-output-guess-scale t
   "Non-nil gives a monitor with no :scale in `erwm-output-config' a guess.
@@ -275,7 +275,7 @@ scale 1.  Set it to nil when kanshi or wlr-randr manage the monitors,
 so erwm never changes their scale."
   :type 'boolean
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defcustom erwm-clipboard t
   "Non-nil keeps the kill ring and the Wayland clipboard in sync.
@@ -288,7 +288,7 @@ nil when another tool syncs them.  A change takes effect at the next
 start of `erwm-mode'."
   :type 'boolean
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defcustom erwm-session-setup t
   "Non-nil makes erwm set up the desktop session at start.
@@ -304,7 +304,7 @@ your login sets up the session itself.  A change takes effect at the
 next start of `erwm-mode'."
   :type 'boolean
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defcustom erwm-floating-apps '((:app-id "xdg-desktop-portal-gtk")
                                 (:app-id "zenity")
@@ -321,7 +321,7 @@ and its forks, as niri's default configuration does.  A
 apps that open later."
   :type '(repeat (plist :options ((:app-id string) (:title string))))
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defvar-local erwm-screencast-blocked nil
   "Non-nil keeps the app of this buffer out of a screencast.
@@ -338,7 +338,7 @@ window is shared cannot be hidden from it.  river counts the captures
 of portal screen sharing, not those of grim or wf-recorder."
   :type '(repeat (plist :options ((:app-id string) (:title string))))
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defcustom erwm-server t
   "Non-nil starts the Emacs server when `erwm-mode' starts.
@@ -350,7 +350,7 @@ only a server it started.  A change takes effect at the next start of
 `erwm-mode'."
   :type 'boolean
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defcustom erwm-file-chooser t
   "Non-nil makes Emacs answer the open and save dialogs of apps.
@@ -360,7 +360,7 @@ files in etc/ (README, \"File chooser\") and an erwm desktop.  A change
 takes effect at the next start of `erwm-mode'."
   :type 'boolean
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defcustom erwm-app-decorations nil
   "Non-nil lets apps draw their own title bars and borders.
@@ -370,7 +370,7 @@ app that can only decorate itself keeps its decorations.  A change
 takes effect for windows that open after it."
   :type 'boolean
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 ;;;; Wayland wire format
 

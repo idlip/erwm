@@ -248,7 +248,7 @@ For an app, use (erwm-app-match :app-id \"scratchpad\") here and
 \"foot --app-id=scratchpad\" in `erwm-utils-scratchpad-function'."
   :type 'buffer-predicate
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 (defcustom erwm-utils-scratchpad-function #'get-scratch-buffer-create
   "Make the scratchpad when no buffer matches: a function or a shell command.
@@ -258,7 +258,7 @@ app id of a command to `erwm-floating-apps' so that the app floats."
                  (string :tag "Shell command")
                  function)
   :group 'erwm
-  :package-version '(erwm . "0.1.0"))
+  :package-version '(erwm . "0.2.0"))
 
 ;;;###autoload
 (defun erwm-utils-scratchpad-toggle (&optional buffer)
