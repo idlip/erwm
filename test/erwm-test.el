@@ -747,13 +747,22 @@ them as free client ids."
                                               &optional pid)
   "Announce window ID of the app APP-ID with TITLE from COMPOSITOR.
 PID defaults to 1, which is never this Emacs.  Then start a manage
-sequence on MANAGER, as river does once all new state is sent."
+sequence on MANAGER, as river does once all new state is sent, and
+map the window (`erwm-test--map-window')."
   (erwm-test--send-event compositor manager 'river-window-manager-v1
                          'window id)
   (erwm-test--send-event compositor id 'river-window-v1 'unreliable-pid
                          (or pid 1))
   (erwm-test--send-event compositor id 'river-window-v1 'app-id app-id)
   (erwm-test--send-event compositor id 'river-window-v1 'title title)
+  (erwm-test--send-event compositor manager 'river-window-manager-v1
+                         'manage-start)
+  (erwm-test--map-window compositor manager id))
+
+(defun erwm-test--map-window (compositor manager id)
+  "Send the first size of window ID from COMPOSITOR, then manage on MANAGER.
+river sends it once the app maps (river_window_v1.dimensions)."
+  (erwm-test--send-event compositor id 'river-window-v1 'dimensions 400 300)
   (erwm-test--send-event compositor manager 'river-window-manager-v1
                          'manage-start))
 
@@ -825,7 +834,7 @@ It is also asked once to draw no decorations, unless
              (erwm-test--send-event compositor manager
                                     'river-window-manager-v1 'manage-start)
              (erwm-test--wait (lambda ()
-                                (= 2 (cl-count
+                                (= 3 (cl-count
                                       (list manager
                                             (erwm-test--opcode
                                              'river-window-manager-v1
@@ -1149,7 +1158,7 @@ shows its buffer it is hidden, and it shows again when one does."
                (should (equal (erwm-test--request-arguments
                                compositor app 'river-window-v1
                                'propose-dimensions)
-                              (list (list width height))))
+                              (list (list 0 0) (list width height))))
                (should (equal (erwm-test--request-arguments
                                compositor node 'river-node-v1 'set-position)
                               (list (list (+ 100 (nth 0 edges))
@@ -1310,7 +1319,8 @@ dimensions_hint numbers.  Then start a manage sequence on MANAGER."
   (apply #'erwm-test--send-event compositor id 'river-window-v1
          'dimensions-hint size-hint)
   (erwm-test--send-event compositor manager 'river-window-manager-v1
-                         'manage-start))
+                         'manage-start)
+  (erwm-test--map-window compositor manager id))
 
 (ert-deftest erwm-test-dialogs-float-by-default ()
   "A new app with a parent or a fixed size floats; others take a window.
@@ -1343,21 +1353,65 @@ still decides first."
                  (erwm-test--wait (lambda () (get-buffer "ff000004 - app")))
                  (should (equal (reverse floated)
                                 (and (not alist-rule)
-                                     '(("ff000002 - app")
+                                     '(("ff000002 - app" 400 . 300)
                                        ("ff000003 - app" 400 . 300)))))))))
         (erwm-test--kill-app-buffers)
         (set-window-buffer (selected-window) old-buffer)))))
 
-(ert-deftest erwm-test-fixed-height-floats ()
-  "A fixed height floats, as in EWM, with the smallest width when the
-app gives one; a height that may change does not."
-  (cl-flet ((fixed (hint) (erwm--fixed-height
+(ert-deftest erwm-test-fixed-size-floats ()
+  "A fixed height floats, as in EWM and niri, and so does a fixed width
+with both smallest sides set, as in mango; a size that may change does
+not."
+  (cl-flet ((fixed (hint) (erwm--fixed-size-p
                            (erwm--window-create :size-hint hint))))
-    (should (equal (fixed '(400 300 400 300)) '(400 . 300)))
-    (should (equal (fixed '(200 300 0 300)) '(200 . 300)))
-    (should (equal (fixed '(0 300 0 300)) '(nil . 300)))
+    (should (fixed '(400 300 400 300)))
+    (should (fixed '(0 300 0 300)))
+    (should (fixed '(400 300 400 0)))
+    (should-not (fixed '(400 0 400 0)))
     (should-not (fixed '(400 300 800 600)))
     (should-not (fixed '(0 0 0 0)))))
+
+(ert-deftest erwm-test-new-app-waits-for-map ()
+  "A new app picks its own size, and gets its buffer once mapped.
+erwm proposes 0 by 0, makes no buffer before the first size, and then
+asks for the manage sequence that makes it.  Its size is final then."
+  (let ((old-buffer (window-buffer (selected-window))))
+    (unwind-protect
+        (erwm-test--with-fake-compositor
+         (lambda (connection compositor)
+           (let ((manager (erwm-test--manager connection))
+                 (app #xff000004)
+                 (dirty nil))
+             (setq dirty (list manager (erwm-test--opcode
+                                        'river-window-manager-v1
+                                        'manage-dirty)))
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'window app)
+             (erwm-test--send-event compositor app 'river-window-v1
+                                    'app-id "foot")
+             (erwm-test--send-event compositor manager
+                                    'river-window-manager-v1 'manage-start)
+             (erwm-test--wait (lambda ()
+                                (erwm-test--request-arguments
+                                 compositor app 'river-window-v1
+                                 'propose-dimensions)))
+             (should (equal (erwm-test--request-arguments
+                             compositor app 'river-window-v1
+                             'propose-dimensions)
+                            '((0 0))))
+             (should-not (erwm--window-buffer
+                          (erwm--find-window connection app)))
+             (should-not (member dirty (erwm-test--requests compositor)))
+             (erwm-test--map-window compositor manager app)
+             (erwm-test--wait (lambda ()
+                                (erwm--window-buffer
+                                 (erwm--find-window connection app))))
+             (should (member dirty (erwm-test--requests compositor)))
+             (should (equal (erwm--window-size
+                             (erwm--find-window connection app))
+                            '(400 . 300))))))
+      (erwm-test--kill-app-buffers)
+      (set-window-buffer (selected-window) old-buffer))))
 
 (ert-deftest erwm-test-floating-apps ()
   "An app in `erwm-floating-apps' floats with no parent or fixed size;
@@ -3027,7 +3081,7 @@ fullscreen request.  Ending fullscreen sends size and position again."
                  (manage)
                  (erwm-test--wait (lambda () (= 1 (count 'exit-fullscreen))))
                  (erwm-test--wait (lambda ()
-                                    (= 2 (count 'propose-dimensions)))))
+                                    (= 3 (count 'propose-dimensions)))))
                (should (= 1 (count 'hide)))
                (manage)
                (erwm-test--wait (lambda () (= 2 (count 'fullscreen))))
@@ -3049,7 +3103,7 @@ fullscreen request.  Ending fullscreen sends size and position again."
                  (erwm-test--wait (lambda ()
                                     (= 2 (count 'exit-fullscreen))))
                  (erwm-test--wait (lambda ()
-                                    (= 3 (count 'propose-dimensions)))))
+                                    (= 4 (count 'propose-dimensions)))))
                (should (= 2 (count 'inform-not-fullscreen)))))))
       (set-frame-parameter (selected-frame) 'title old-title)
       (erwm-test--kill-app-buffers)
@@ -3379,7 +3433,11 @@ Then a manage sequence gives them back to the app."
                   (app #xff000004)
                   (dirty (list manager
                                (erwm-test--opcode 'river-window-manager-v1
-                                                  'manage-dirty))))
+                                                  'manage-dirty)))
+                  (dirty-before nil))
+             (cl-flet ((dirty-count ()
+                         (cl-count dirty (erwm-test--requests compositor)
+                                   :test #'equal)))
              (erwm-test--send-event compositor manager
                                     'river-window-manager-v1 'output
                                     #xff000001)
@@ -3392,6 +3450,8 @@ Then a manage sequence gives them back to the app."
                                 (eql (erwm-test--last-focus compositor seat)
                                      app)))
              ;; Focus would not change, so no manage sequence is asked.
+             ;; The map asked for one already (`erwm--on-window-size').
+             (setq dirty-before (dirty-count))
              (setf (erwm--connection-keyboard-held connection) t)
              (let ((erwm--connection connection))
                (erwm--release-keyboard))
@@ -3404,7 +3464,7 @@ Then a manage sequence gives them back to the app."
              (erwm-test--wait (lambda ()
                                 (eql (erwm-test--last-focus compositor seat)
                                      frame)))
-             (should-not (member dirty (erwm-test--requests compositor)))
+             (should (= dirty-before (dirty-count)))
              (let ((erwm--connection connection))
                (erwm--release-keyboard)
                (should (erwm--connection-keyboard-held connection))
@@ -3416,14 +3476,12 @@ Then a manage sequence gives them back to the app."
                (should (erwm--connection-keyboard-held connection))
                (erwm--release-keyboard))
              (should-not (erwm--connection-keyboard-held connection))
-             (erwm-test--wait (lambda ()
-                                (member dirty
-                                        (erwm-test--requests compositor))))
+             (erwm-test--wait (lambda () (> (dirty-count) dirty-before)))
              (erwm-test--send-event compositor manager
                                     'river-window-manager-v1 'manage-start)
              (erwm-test--wait (lambda ()
                                 (eql (erwm-test--last-focus compositor seat)
-                                     app))))))
+                                     app)))))))
       (set-frame-parameter (selected-frame) 'title old-title)
       (erwm-test--kill-app-buffers))))
 

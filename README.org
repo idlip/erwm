@@ -185,11 +185,17 @@ Keys take effect at the next start of =erwm-mode=. A key river cannot send, such
 
 * Floating apps
 
-These apps float by default, as in EWM: an app with a parent window (a dialog), an app with a fixed height, and the apps in =erwm-floating-apps=, matched by exact app id or title as =erwm-app-match= does. The default list holds the dialogs of the GTK portal (app id =xdg-desktop-portal-gtk=, which come with no parent), zenity's dialogs (app id =zenity=) and picture-in-picture videos (title =Picture-in-Picture=). =display-buffer-alist= rules come first. A float is a small Emacs frame holding the app's buffer:
+These apps float by default, as in EWM, niri and mango:
+
+- a dialog: an app with a parent window;
+- an app whose height cannot change, or whose width cannot change, such as a password prompt (pinentry) or a splash screen;
+- the apps in =erwm-floating-apps=, matched by exact app id or title as =erwm-app-match= does.
+
+erwm decides when the app shows its first window, as EWM does, because many apps set their size limits only then. The default list holds the dialogs of the GTK portal (app id =xdg-desktop-portal-gtk=, which come with no parent), zenity's dialogs (app id =zenity=) and picture-in-picture videos (title =Picture-in-Picture=). =display-buffer-alist= rules come first. A float is a small Emacs frame holding the app's buffer:
 
 - no minibuffer, tab bar, mode line, fringes or other Emacs decoration;
 - a thin river border, face =erwm-floating-border= (it inherits =child-frame-border=, so themes color it) and width =erwm-floating-border-width= (default 2, 0 for none);
-- centered on the monitor of the selected frame, at the app's size, else half the monitor;
+- centered on the monitor of the selected frame, at the size the app picks, never larger than the area panels leave free;
 - above the tiled apps.
 
 =erwm-floating-toggle= floats the selected buffer, keeping an app's size, or tiles a floating one into the selected window of the frame under it. A buffer floated again comes back at its last float size. Showing a floating app's buffer in a tiled window tiles it, and its float frame goes away.
@@ -420,7 +426,7 @@ Functions for configuration: =erwm-app-match= (a =display-buffer-alist= conditio
 - Focus follows the selected window; a click selects an app's window.
 - Emacs keys and =erwm-mode-map= keys reach Emacs from apps.
 - =display-buffer-alist= places apps; =erwm-app-match= names them exactly.
-- Floating apps as decoration-free frames with a border; dialogs, fixed-height apps, portal dialogs and picture-in-picture float (=erwm-floating-apps=); =erwm-floating-toggle=; move and resize with the mouse, from the nearest corner, with drag cursors.
+- Floating apps as decoration-free frames with a border; dialogs, fixed-height and fixed-width apps, portal dialogs and picture-in-picture float at their own size, decided when they map (=erwm-floating-apps=); =erwm-floating-toggle=; move and resize with the mouse, from the nearest corner, with drag cursors.
 - =kill-emacs= ends the river session; =restart-emacs= keeps it.
 - Fullscreen as buffer state, zoom for other buffers, and fullscreen that steps aside for the minibuffer.
 - Layer shell panels, launchers and lock screens; keys off while locked.
