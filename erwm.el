@@ -546,8 +546,6 @@ its interface: erwm keeps window data in its own tables."
   (key-state nil
              :documentation "Bindings turned off: nil, passthrough or locked.")
   (output-manager nil :documentation "Id of the zwlr_output_manager_v1 object.")
-  (saved-frames (make-hash-table :test #'equal)
-                :documentation "Window state of each monitor's deleted frame.")
   (heads (make-hash-table)
          :documentation "The `erwm--head' of each zwlr_output_head_v1, by id.")
   (mode-sizes (make-hash-table)
@@ -1476,9 +1474,7 @@ sequence, so erwm asks for one with manage_dirty."
   (layer nil :documentation "Id of its river_layer_shell_output_v1.")
   (free-area nil
              :documentation "(X Y WIDTH HEIGHT) that panels leave, or nil.")
-  (captures 0 :documentation "Number of screen captures of this output.")
-  (wl-output nil :documentation "Id of the wl_output erwm bound for it.")
-  (name nil :documentation "Its connector name, such as eDP-1, or nil."))
+  (captures 0 :documentation "Number of screen captures of this output."))
 
 (defvar erwm--frame-token-count 0
   "Number of frame title tokens handed out, to keep them unique.")
@@ -1493,11 +1489,8 @@ sequence, so erwm asks for one with manage_dirty."
                       #'erwm--on-output-dimensions)
   (erwm--add-listener connection 'river-output-v1 'removed
                       #'erwm--on-output-removed)
-  (erwm--add-listener connection 'river-output-v1 'wl-output
-                      #'erwm--on-output-wl-output)
   (erwm--add-listener connection 'river-output-v1 'capture-sessions
                       #'erwm--on-output-captures)
-  (erwm--add-listener connection 'wl-output 'name #'erwm--on-wl-output-name)
   (erwm--add-listener connection 'river-layer-shell-output-v1
                       'non-exclusive-area #'erwm--on-free-area)
   (erwm--add-listener connection 'river-window-manager-v1 'seat
@@ -1517,9 +1510,7 @@ src/lib.rs)."
                (erwm--link-frame connection window)))
            (erwm--connection-windows connection))
   (maphash (lambda (_id output)
-             (erwm--place-frame connection output)
-             (when-let* ((window (erwm--output-window output)))
-               (erwm--note-monitor connection output window)))
+             (erwm--place-frame connection output))
            (erwm--connection-outputs connection))
   (maphash (lambda (_id window)
              (let ((frame (erwm--window-frame window)))
@@ -1675,61 +1666,8 @@ outside the manage sequence."
                             (not (frame-parameter frame 'erwm-floating))
                             (cdr (erwm--emacs-frames)))
                    (setf (erwm--window-frame window) nil)
-                   (erwm--save-frame connection frame)
                    (run-at-time 0 nil #'delete-frame frame t))))
              (erwm--connection-windows connection))))
-
-(defun erwm--note-monitor (connection output window)
-  "Tell the frame of WINDOW which monitor OUTPUT on CONNECTION shows.
-The frame parameter erwm-monitor keeps the name, because the output
-is gone by the time erwm deletes the frame (`erwm--retire-frames').
-A frame erwm just made, which has no name yet, gets the state of the
-last frame of that monitor (`erwm--restore-frame').  A frame the user
-had before erwm started is never restored over."
-  (let ((frame (erwm--window-frame window))
-        (monitor (erwm--output-monitor connection output)))
-    (when (and frame monitor
-               (not (equal monitor (frame-parameter frame 'erwm-monitor))))
-      (let ((fresh (not (frame-parameter frame 'erwm-monitor)))
-            (saved (erwm--connection-saved-frames connection)))
-        (set-frame-parameter frame 'erwm-monitor monitor)
-        (when (and fresh (frame-parameter frame 'erwm-made)
-                   (gethash monitor saved))
-          (run-at-time 0 nil #'erwm--restore-frame frame
-                       (prog1 (gethash monitor saved)
-                         (remhash monitor saved))))))))
-
-(defun erwm--save-frame (connection frame)
-  "Keep the window state of FRAME on CONNECTION under its monitor's name.
-Only in memory: it lasts until Emacs exits.  A frame without a monitor
-name, because river never named its output, is not kept."
-  (when-let* ((monitor (frame-parameter frame 'erwm-monitor)))
-    (puthash monitor (window-state-get (frame-root-window frame) t)
-             (erwm--connection-saved-frames connection))))
-
-(defun erwm--restore-frame (frame state)
-  "Put the window STATE, saved from a frame, into the live FRAME.
-A buffer that is gone shows *scratch* instead (`erwm--revive-state').
-An app whose buffer lives comes back, because erwm keeps an app's
-buffer while the app runs; the selected window is left alone."
-  (when (frame-live-p frame)
-    (get-scratch-buffer-create)
-    (save-selected-window
-      (window-state-put (erwm--revive-state state)
-                        (frame-root-window frame) 'safe))))
-
-(defun erwm--revive-state (state)
-  "Return the window STATE with *scratch* for each buffer that is gone.
-`window-state-put' would delete such a window, or show another buffer
-when `window-restore-killed-buffer-windows' says so.  The state names a
-buffer in a (buffer NAME ...) entry (`window-state-get')."
-  (cond ((and (eq (car-safe state) 'buffer) (stringp (cadr state))
-              (not (get-buffer (cadr state))))
-         (cl-list* 'buffer "*scratch*" (cddr state)))
-        ((consp state)
-         (cons (erwm--revive-state (car state))
-               (erwm--revive-state (cdr state))))
-        (t state)))
 
 (defun erwm--place-window (window x y width height)
   "Give WINDOW the box at X Y of WIDTH and HEIGHT, and show it.
@@ -1882,28 +1820,6 @@ ashrwm fall back the same way."
   (let ((output (gethash id (erwm--connection-outputs connection))))
     (setf (erwm--output-width output) width
           (erwm--output-height output) height)))
-
-(defun erwm--on-output-wl-output (connection id global-name)
-  "Bind the wl_output global GLOBAL-NAME of the output ID on CONNECTION.
-river names it in river_output_v1.wl_output, since river_output_v1 has
-no connector name.  wl_output.name gives that name from version 4
-\(wayland.xml); an older wl_output never does, and erwm warns.  The
-object stays after the output is removed, as the wl_seat of a removed
-seat does (`erwm--forget-cursor'): its release needs version 3."
-  (setf (erwm--output-wl-output (gethash id (erwm--connection-outputs
-                                              connection)))
-        (erwm--bind-name connection global-name))
-  (when (< (cdr (gethash global-name (erwm--connection-globals connection)))
-           4)
-    (display-warning 'erwm "river's wl_output is older than version 4: \
-erwm cannot name monitors, so it keeps no frame for a monitor that goes")))
-
-(defun erwm--on-wl-output-name (connection wl-output name)
-  "Store NAME, the connector, on the output of WL-OUTPUT on CONNECTION."
-  (cl-loop for output being the hash-values
-           of (erwm--connection-outputs connection)
-           when (eql (erwm--output-wl-output output) wl-output)
-           do (setf (erwm--output-name output) name)))
 
 (defun erwm--on-output-removed (connection id)
   "Forget the output ID on CONNECTION and destroy it with its layer object.
@@ -2464,19 +2380,6 @@ An entry names the monitor by its connector, such as eDP-1, or by
 EWM (ewm-output-config)."
   (cdr (or (assoc (erwm--head-name head) erwm-output-config)
            (assoc (erwm--head-long-name head) erwm-output-config))))
-
-(defun erwm--output-monitor (connection output)
-  "Return the name that identifies the monitor of OUTPUT on CONNECTION, or nil.
-It is \"MAKE MODEL SERIAL\", or the connector when the monitor reports
-none of them.  The monitor is the head with the connector name of the
-output (`erwm--on-output-wl-output'); nil before both are known."
-  (when-let* ((name (erwm--output-name output))
-              (head (cl-loop for head being the hash-values
-                             of (erwm--connection-heads connection)
-                             when (equal (erwm--head-name head) name)
-                             return head)))
-    (let ((long-name (erwm--head-long-name head)))
-      (if (string-empty-p long-name) name long-name))))
 
 (defun erwm--guess-scale (size pixels)
   "Return a scale for a monitor of SIZE millimetres showing PIXELS.

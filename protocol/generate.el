@@ -23,7 +23,7 @@
 
 (defconst erwm-generate--protocols
   '(("wayland.xml" "wl_display" "wl_registry" "wl_callback" "wl_seat"
-     "wl_pointer" "wl_output")
+     "wl_pointer")
     ("river-window-management-v1.xml")
     ("river-xkb-bindings-v1.xml")
     ("river-layer-shell-v1.xml")
