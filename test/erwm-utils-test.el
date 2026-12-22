@@ -12,7 +12,7 @@
 
 (defun erwm-utils-test--with-files (files function)
   "Call FUNCTION with FILES, a list of (PATH . TEXT), as the only XDG data.
-PATH starts with home/ (the user's data), system/ or bin/ (PATH).
+PATH starts with home/ (the user's data), system/, config/ or bin/ (PATH).
 A file whose TEXT starts with #! is executable."
   (let ((root (make-temp-file "erwm-utils-test-" t)))
     (unwind-protect
@@ -27,8 +27,11 @@ A file whose TEXT starts with #! is executable."
           (with-environment-variables
               (("XDG_DATA_HOME" (expand-file-name "home" root))
                ("XDG_DATA_DIRS" (expand-file-name "system" root))
+               ("XDG_CONFIG_HOME" (expand-file-name "config" root))
+               ("XDG_CONFIG_DIRS" (expand-file-name "config" root))
                ("PATH" (expand-file-name "bin" root)))
-            (funcall function)))
+            (let ((xdg-mime-table nil))
+              (funcall function))))
       (delete-directory root t))))
 
 (defun erwm-utils-test--entry (name &rest lines)
@@ -126,6 +129,69 @@ the annotation of Foot."
                       ("systemd-run" "--user" "--scope" "--quiet"
                        "--slice=app.slice" "--" "sh" "-c" "foot"))
                      (,(expand-file-name "~/") ("sh" "-c" "foot")))))))
+
+(defun erwm-utils-test--open (target input)
+  "Run `erwm-utils-open-with' on TARGET, answering INPUT.
+Return (COMMAND CHOICES PROMPT): what ran, the names offered, the prompt."
+  (let (command choices prompt)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (text table &rest _)
+                 (setq prompt text
+                       choices (all-completions "" table))
+                 input))
+              ((symbol-function 'erwm-utils--run)
+               (lambda (text) (setq command text))))
+      (erwm-utils-open-with target))
+    (list command choices prompt)))
+
+(ert-deftest erwm-utils-test-open-url-with-its-scheme-handlers ()
+  "A URL offers apps associated with its scheme or listing it, file code filled."
+  (erwm-utils-test--with-files
+   `(("config/mimeapps.list"
+      . ,(concat "[Default Applications]\nx-scheme-handler/https=web.desktop;\n"
+                 "[Added Associations]\nx-scheme-handler/https=get.desktop;"))
+     ("system/applications/web.desktop"
+      . "[Desktop Entry]\nName=Web\nExec=run --forward web @@u %u @@ %i")
+     ("system/applications/get.desktop"
+      . ,(erwm-utils-test--entry "Get" "NoDisplay=true"))
+     ("system/applications/listed.desktop"
+      . ,(erwm-utils-test--entry "Listed" "MimeType=text/plain;x-scheme-handler/https;"))
+     ("system/applications/other.desktop"
+      . ,(erwm-utils-test--entry "Other" "MimeType=text/plain;")))
+   (lambda ()
+     (should (equal (erwm-utils-test--open "https://a.org/a b" "Web")
+                    '("run --forward web @@u https\\://a.org/a\\ b @@"
+                      ("Web" "Get" "Listed")
+                      "Open with (x-scheme-handler/https): ")))
+     (should (equal (car (erwm-utils-test--open "HTTPS://a.org" "Get"))
+                    "get HTTPS\\://a.org"))
+     (should-error (erwm-utils-test--open "https://a.org" "") :type 'user-error))))
+
+(ert-deftest erwm-utils-test-open-file-by-type-or-typed-command ()
+  "A file opens by its xdg-mime type; typed text runs with the full path."
+  (erwm-utils-test--with-files
+   '(("system/applications/mimeinfo.cache" . "[MIME Cache]\ntext/org=ed.desktop;")
+     ("system/applications/ed.desktop"
+      . "[Desktop Entry]\nType=Application\nName=Ed\nExec=ed %F"))
+   (lambda ()
+     (let ((default-directory temporary-file-directory)
+           (file (make-temp-file "erwm utils test-" nil ".org")))
+       (unwind-protect
+           (cl-letf (((symbol-function 'erwm-utils--file-type)
+                      (lambda (name)
+                        (should (equal name file))
+                        "text/org")))
+             (should (equal (car (erwm-utils-test--open
+                                  (file-name-nondirectory file) "Ed"))
+                            (concat "ed " (shell-quote-argument file))))
+             (should (equal (car (erwm-utils-test--open file "my viewer"))
+                            (concat "my viewer " (shell-quote-argument file)))))
+         (delete-file file))))))
+
+(ert-deftest erwm-utils-test-file-type-needs-xdg-mime ()
+  "Without xdg-mime the file type is a clear error."
+  (cl-letf (((symbol-function 'executable-find) #'ignore))
+    (should-error (erwm-utils--file-type "/etc/hosts") :type 'user-error)))
 
 (defun erwm-utils-test--edit (field)
   "Open the edit buffer for FIELD; return (TEXT POINT FIELD) and kill it."

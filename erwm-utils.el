@@ -54,10 +54,15 @@
           (push (cons name (xdg-desktop-read-group)) groups)))
       groups)))
 
-(defun erwm-utils--exec-command (exec)
-  "Return the desktop Exec value EXEC as a shell command, without field codes."
-  (string-trim (replace-regexp-in-string (rx "%" (in "fFuUdDnNickvm")) ""
-                                         (string-replace "\\\\" "\\" exec))))
+(defun erwm-utils--exec-command (exec &optional target)
+  "Return the desktop Exec value EXEC as a shell command, TARGET in its file code."
+  (string-trim (replace-regexp-in-string
+                (rx "%" (in "fFuUdDnNickvm"))
+                (lambda (code)
+                  (if (and target (string-match-p (rx (in "fFuU")) code))
+                      (shell-quote-argument target)
+                    ""))
+                (string-replace "\\\\" "\\" exec) t t)))
 
 (defun erwm-utils--app-candidates (file actions)
   "Return (LABEL COMMAND COMMENT) of FILE's app, with ACTIONS its actions too."
@@ -124,6 +129,52 @@
     (when (string-empty-p choice)
       (user-error "Nothing to run"))
     (erwm-utils--run (or (cadr (assoc choice candidates)) choice))))
+
+(defun erwm-utils--file-type (file)
+  "Return the MIME type of FILE from xdg-mime."
+  (unless (executable-find "xdg-mime")
+    (user-error "erwm-utils: Opening a file needs xdg-mime (xdg-utils)"))
+  (car (process-lines "timeout" "5" "xdg-mime" "query" "filetype" file)))
+
+(defun erwm-utils--open-apps (mime target)
+  "Return (NAME COMMAND) of apps associated with or listing MIME, for TARGET."
+  (let ((associated (xdg-mime-apps mime)))
+    (mapcan (lambda (file)
+              (with-demoted-errors "erwm-utils: %S"
+                (let ((entry (cdr (assoc "Desktop Entry"
+                                         (erwm-utils--desktop-groups file)))))
+                  (when (or (member file associated)
+                            (member mime (xdg-desktop-strings
+                                          (gethash "MimeType" entry ""))))
+                    (list (list (gethash "Name" entry)
+                                (erwm-utils--exec-command (gethash "Exec" entry)
+                                                          target)))))))
+            (delete-dups (append associated (erwm-utils--desktop-files))))))
+
+(declare-function dired-get-filename "dired" (&optional localp no-error))
+(declare-function ffap-read-file-or-url "ffap" (prompt guess &optional read-dir))
+
+;;;###autoload
+(defun erwm-utils-open-with (target)
+  "Open TARGET, a file or URL, in an app that opens its type, or a typed one."
+  (interactive (list (or (and (derived-mode-p 'dired-mode)
+                              (dired-get-filename nil t))
+                         (progn (require 'ffap)
+                                (ffap-read-file-or-url "Open with an app: "
+                                                       (thing-at-point 'url))))))
+  (let* ((scheme (and (string-match (rx bos (group alpha (* (in alnum "+.-"))) ":")
+                                    target)
+                      (match-string 1 target)))
+         (target (if scheme target (expand-file-name target)))
+         (mime (if scheme
+                   (concat "x-scheme-handler/" scheme)
+                 (erwm-utils--file-type target)))
+         (apps (erwm-utils--open-apps mime target))
+         (choice (completing-read (format "Open with (%s): " mime) apps)))
+    (when (string-empty-p choice)
+      (user-error "Nothing to run"))
+    (erwm-utils--run (or (cadr (assoc choice apps))
+                         (concat choice " " (shell-quote-argument target))))))
 
 (defvar-local erwm-utils--edit-field nil
   "The text field this buffer edits, from `erwm-read-text-field'.")
