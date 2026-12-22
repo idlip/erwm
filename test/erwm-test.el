@@ -627,6 +627,11 @@ It turns itself off when the start fails or river goes away."
            (erwm-mode 1)
            (should erwm-mode)
            (should erwm--connection)
+           ;; A second start would get river's unavailable and fail.
+           (let ((running erwm--connection))
+             (erwm-mode 1)
+             (should erwm-mode)
+             (should (eq erwm--connection running)))
            (if (eq case 'stop)
                (erwm-mode -1)
              (delete-process (funcall compositor))

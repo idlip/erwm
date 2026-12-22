@@ -4358,15 +4358,17 @@ erwm leaves no two."
   "Make Emacs the window manager of the river compositor it runs in.
 River must be running and WAYLAND_DISPLAY must name its socket.  When
 river refuses, or when the connection is lost later, the mode turns
-itself off with a message that says why."
+itself off with a message that says why.  Turning it on while erwm
+runs changes nothing."
   :global t
   :group 'erwm
   :keymap erwm-mode-map
   (if erwm-mode
-      (condition-case error
-          (erwm--start)
-        (error (setq erwm-mode nil)
-               (signal (car error) (cdr error))))
+      (unless erwm--connection
+        (condition-case error
+            (erwm--start)
+          (error (setq erwm-mode nil)
+                 (signal (car error) (cdr error)))))
     (when erwm--connection
       (erwm--stop erwm--connection))))
 
