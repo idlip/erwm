@@ -196,7 +196,8 @@ erwm decides when the app shows its first window, as EWM does, because many apps
 - no minibuffer, tab bar, mode line, fringes or other Emacs decoration;
 - a thin river border, face =erwm-floating-border= (it inherits =child-frame-border=, so themes color it) and width =erwm-floating-border-width= (default 2, 0 for none);
 - centered on the monitor of the selected frame, at the size the app picks, never larger than the area panels leave free;
-- above the tiled apps.
+- above the tiled apps;
+- with the minibuffer of the monitor it is on, so =M-x= from a float opens on that monitor, also after the float moves to another one.
 
 =erwm-floating-toggle= floats the selected buffer, keeping an app's size, or tiles a floating one into the selected window of the frame under it. A buffer floated again comes back at its last float size. Showing a floating app's buffer in a tiled window tiles it, and its float frame goes away.
 

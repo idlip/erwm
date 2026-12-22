@@ -1371,6 +1371,29 @@ not."
     (should-not (fixed '(400 300 800 600)))
     (should-not (fixed '(0 0 0 0)))))
 
+(ert-deftest erwm-test-float-uses-minibuffer-under-it ()
+  "A float takes the minibuffer of the monitor frame under its box.
+It changes only when that is another minibuffer, and not without a
+frame under it."
+  (let ((set nil)
+        (under 'monitor-frame)
+        (current 'other-minibuffer))
+    (cl-letf (((symbol-function 'erwm--frame-under)
+               (lambda (_connection box) (and (equal box '(0 0 10 10)) under)))
+              ((symbol-function 'minibuffer-window)
+               (lambda (frame)
+                 (if (eq frame 'monitor-frame) 'monitor-minibuffer current)))
+              ((symbol-function 'set-frame-parameter)
+               (lambda (frame name value) (push (list frame name value) set))))
+      (erwm--use-minibuffer-under nil 'float '(0 0 10 10))
+      (should (equal set '((float minibuffer monitor-minibuffer))))
+      (setq current 'monitor-minibuffer)
+      (erwm--use-minibuffer-under nil 'float '(0 0 10 10))
+      (should (= 1 (length set)))
+      (setq current 'other-minibuffer)
+      (erwm--use-minibuffer-under nil 'float '(50 50 10 10))
+      (should (= 1 (length set))))))
+
 (ert-deftest erwm-test-new-app-waits-for-map ()
   "A new app picks its own size, and gets its buffer once mapped.
 erwm proposes 0 by 0, makes no buffer before the first size, and then
@@ -1585,9 +1608,11 @@ deletes the float.  Without erwm the command refuses."
 
 (ert-deftest erwm-test-floating-frame-above-tiles ()
   "A floating frame goes in its box on top; its app goes just above it.
-A new floating frame takes the keyboard once and gets a border.
-It never shows an output, and erwm never retires it."
+A new floating frame takes the keyboard once and gets a border, and
+the minibuffer of the monitor under it.  It never shows an output,
+and erwm never retires it."
   (let ((erwm-floating-border-width 3)
+        (minibuffer-boxes nil)
         (old-title (frame-parameter (selected-frame) 'title))
         (old-buffer (window-buffer (selected-window)))
         (float-window (frame-selected-window (selected-frame)))
@@ -1602,6 +1627,9 @@ It never shows an output, and erwm never retires it."
                    (lambda (parameters) (push parameters made) nil))
                   ((symbol-function 'delete-frame)
                    (lambda (frame &rest _) (push frame deleted)))
+                  ((symbol-function 'erwm--use-minibuffer-under)
+                   (lambda (_connection _frame box)
+                     (push box minibuffer-boxes)))
                   ((symbol-function 'erwm--emacs-frames)
                    (lambda () (list (selected-frame) 'other-frame)))
                   ((symbol-function 'select-window)
@@ -1652,6 +1680,7 @@ It never shows an output, and erwm never retires it."
                                  'place-above)
                                 (list (list frame-node)))))
                (should (= selected 1))
+               (should (member '(10 20 300 200) minibuffer-boxes))
                (should (equal (erwm-test--request-arguments
                                compositor frame 'river-window-v1
                                'set-borders)

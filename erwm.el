@@ -1567,11 +1567,28 @@ sequence (`erwm--manage-focus').  EXWM focuses a new float too
   (let* ((frame (erwm--window-frame window))
          (box (frame-parameter frame 'erwm-floating))
          (new (not (erwm--window-box window))))
+    (when box
+      (erwm--use-minibuffer-under connection frame box))
     (when (and box (apply #'erwm--place-window window box))
       (erwm--send connection (erwm--window-node-id window) 'place-top)
       (erwm--set-floating-border connection window)
       (when new
         (select-window (frame-selected-window frame))))))
+
+(defun erwm--use-minibuffer-under (connection frame box)
+  "Give the floating FRAME the minibuffer of the monitor under its BOX.
+CONNECTION knows the monitors.
+A float has no minibuffer of its own, and Emacs gives it the one of
+`default-minibuffer-frame' (make_frame_without_minibuffer in frame.c),
+which may be on another monitor.  A frame without its own minibuffer
+may change to another one later (store_frame_param in frame.c), so a
+float that moves to another monitor follows it.  This also frees the
+frame of a monitor that goes away: Emacs refuses to delete a frame
+whose minibuffer another frame uses (delete_frame in frame.c)."
+  (when-let* ((under (erwm--frame-under connection box))
+              (minibuffer (minibuffer-window under)))
+    (unless (eq minibuffer (minibuffer-window frame))
+      (set-frame-parameter frame 'minibuffer minibuffer))))
 
 (defun erwm--set-floating-border (connection window)
   "Draw a border around the floating frame WINDOW on CONNECTION.
