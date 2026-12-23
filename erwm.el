@@ -1141,11 +1141,9 @@ another window manager can take over."
   "Call `erwm--manage-functions', then finish the manage sequence.
 MANAGER is the river_window_manager_v1 object on CONNECTION.  erwm
 sends manage_finish even when a function fails, because river would
-wait for it forever; the failure shows as a warning from
-`erwm--call-listener', and the functions after it are skipped for
-this sequence."
+wait for it forever (`erwm--call-each')."
   (unwind-protect
-      (run-hook-with-args 'erwm--manage-functions connection)
+      (erwm--call-each erwm--manage-functions connection)
     (erwm--send connection manager 'manage-finish)))
 
 (defun erwm--on-render-start (connection manager)
@@ -1154,8 +1152,20 @@ MANAGER is the river_window_manager_v1 object on CONNECTION.  As in
 `erwm--on-manage-start', render_finish goes out even when a function
 fails."
   (unwind-protect
-      (run-hook-with-args 'erwm--render-functions connection)
+      (erwm--call-each erwm--render-functions connection)
     (erwm--send connection manager 'render-finish)))
+
+(defun erwm--call-each (functions connection)
+  "Call each of FUNCTIONS with CONNECTION; a failure warns, the rest run.
+A bug in one step, say placement, must not leave focus, keys and a
+drag stale for as long as it fails.  The warning names the step, as
+`erwm--call-listener' names the event."
+  (dolist (function functions)
+    (condition-case error
+        (funcall function connection)
+      (error (display-warning 'erwm (format "%s failed: %s" function
+                                            (error-message-string error))
+                              :error)))))
 
 (defun erwm--destroy-object (connection id)
   "Destroy the river object ID on CONNECTION and forget it.

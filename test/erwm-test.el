@@ -692,10 +692,12 @@ window manager runs."
 
 (ert-deftest erwm-test-sequences-always-finish ()
   "Manage and render sequences finish even when an erwm function fails.
-Each failure gives a warning."
-  (let ((warnings nil)
-        (erwm--manage-functions (list (lambda (_) (error "Bug in manage"))))
-        (erwm--render-functions (list (lambda (_) (error "Bug in render")))))
+Each failure gives a warning, and the functions after it still run."
+  (let* ((warnings nil)
+         (ran nil)
+         (erwm--manage-functions (list (lambda (_) (error "Bug in manage"))
+                                       (lambda (_) (setq ran t))))
+         (erwm--render-functions (list (lambda (_) (error "Bug in render")))))
     (cl-letf (((symbol-function 'display-warning)
                (lambda (_type message &rest _) (push message warnings))))
       (erwm-test--with-fake-compositor
@@ -711,7 +713,8 @@ Each failure gives a warning."
            (should (member (list manager 2) (erwm-test--requests compositor)))
            (should (= (length warnings) 2))
            (should (string-search "Bug in manage" (cadr warnings)))
-           (should (string-search "Bug in render" (car warnings)))))))))
+           (should (string-search "Bug in render" (car warnings)))
+           (should ran)))))))
 
 (defun erwm-test--manager (connection)
   "Bind a window manager on CONNECTION and listen as `erwm--start' does.
