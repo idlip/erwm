@@ -3799,6 +3799,29 @@ click, hover keeps what erwm last focused."
       (kill-buffer buffer)
       (set-window-configuration old-config))))
 
+(ert-deftest erwm-test-hover-onto-a-frame-selects-it ()
+  "The pointer entering another Emacs frame selects that frame's window,
+as Emacs does not when the pointer comes back from an app.  The
+selected frame stays as it is."
+  (let ((connection (erwm--connection-create))
+        (focus-follows-mouse t)
+        (selected nil)
+        (current 'float-frame))
+    (puthash 3 (erwm--window-create :connection connection :id 3
+                                    :frame 'monitor-frame)
+             (erwm--connection-windows connection))
+    (cl-letf (((symbol-function 'frame-live-p) (lambda (_frame) t))
+              ((symbol-function 'selected-frame) (lambda () current))
+              ((symbol-function 'frame-selected-window)
+               (lambda (frame) (list 'window-of frame)))
+              ((symbol-function 'select-window)
+               (lambda (window &rest _) (push window selected))))
+      (erwm--on-pointer-enter connection 7 3)
+      (should (equal selected '((window-of monitor-frame))))
+      (setq current 'monitor-frame)
+      (erwm--on-pointer-enter connection 7 3)
+      (should (= (length selected) 1)))))
+
 (ert-deftest erwm-test-passthrough-turns-emacs-keys-off ()
   "A passthrough or fullscreen app takes the keys of `erwm-emacs-keys'.
 The keys of `erwm-mode-map' stay on, also when a key is in both.  The

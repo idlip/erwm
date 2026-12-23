@@ -3831,7 +3831,20 @@ hover does not take the keys back from a launcher."
   (puthash seat window (erwm--connection-pointer-windows connection))
   (when (and focus-follows-mouse
              (not (erwm--emacs-has-keyboard-p connection)))
-    (erwm--select-app-window connection window)))
+    (let ((frame (erwm--window-frame (erwm--find-window connection window))))
+      (if (and frame (frame-live-p frame))
+          (erwm--select-frame-under-pointer frame)
+        (erwm--select-app-window connection window)))))
+
+(defun erwm--select-frame-under-pointer (frame)
+  "Select the selected window of FRAME, which the pointer entered.
+Emacs autoselects a window only when the pointer moves into another
+window than the last it saw (select-window events in the C code), and
+it sees no pointer over an app.  So back from an app, as a float, onto
+the window the pointer left, nothing selected it.  A move on to another
+window of FRAME autoselects as usual."
+  (unless (eq frame (selected-frame))
+    (select-window (frame-selected-window frame))))
 
 (defun erwm--on-pointer-leave (connection seat)
   "Note on CONNECTION that SEAT's pointer is over no window."
