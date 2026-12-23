@@ -3089,13 +3089,15 @@ on without it."
           ;; Without D-Bus support, dbus.el still loads, and
           ;; dbus-call-method signals dbus-error.
           (require 'dbus)
-          (cond ((erwm--unit-active-p (erwm--session-scope))
-                 (erwm--export-environment connection))
-                ((erwm--unit-active-p "graphical-session.target")
-                 (message "erwm: Another desktop runs this session; erwm \
-leaves it alone"))
-                (t (erwm--export-environment connection)
-                   (erwm--start-session-scope))))
+          (let ((owner (erwm--session-owner)))
+            (cond ((erwm--unit-active-p (erwm--session-scope))
+                   (erwm--export-environment connection))
+                  (owner
+                   (message "erwm: %s runs this graphical session; erwm \
+leaves it alone, with no session setup, file chooser or server" owner))
+                  (t (erwm--export-environment connection)
+                     (erwm--start-session-scope)
+                     (erwm--restart-portal)))))
       (dbus-error
        (display-warning
         'erwm (format "Portals and other D-Bus services may not find \
@@ -3114,14 +3116,44 @@ erwm: %s" (cadr error)))))))
 (defun erwm--unit-active-p (unit)
   "Return non-nil when systemd --user runs UNIT.
 graphical-session.target is active while any graphical session runs
-\(systemd.special(7)).  LoadUnit gives a unit's object even when it is
-not loaded, unlike GetUnit (org.freedesktop.systemd1(5))."
+\(systemd.special(7))."
   (and (erwm--systemd-p)
-       (equal (dbus-get-property
-               :session "org.freedesktop.systemd1"
-               (erwm--systemd-call "LoadUnit" unit)
-               "org.freedesktop.systemd1.Unit" "ActiveState")
-              "active")))
+       (equal (erwm--unit-property unit "ActiveState") "active")))
+
+(defun erwm--unit-property (unit property)
+  "Return PROPERTY of the systemd --user UNIT.
+LoadUnit gives a unit's object even when it is not loaded, unlike
+GetUnit (org.freedesktop.systemd1(5))."
+  (dbus-get-property :session "org.freedesktop.systemd1"
+                     (erwm--systemd-call "LoadUnit" unit)
+                     "org.freedesktop.systemd1.Unit" property))
+
+(defun erwm--session-owner ()
+  "Return what runs the active graphical session, when it is not erwm.
+That is the names of the units bound to graphical-session.target, or
+\"Another desktop\" when the target is active and names none.  The
+scope of an erwm session that ended does not count: apps its Emacs
+started keep it alive, and it would keep every later erwm out."
+  (when (erwm--unit-active-p "graphical-session.target")
+    (let* ((bound (erwm--unit-property "graphical-session.target" "BoundBy"))
+           (others (seq-remove (lambda (unit)
+                                 (string-match-p
+                                  (rx bos "erwm-session-" (+ digit) ".scope" eos)
+                                  unit))
+                               bound)))
+      (cond (others (string-join others ", "))
+            ((null bound) "Another desktop")))))
+
+(defun erwm--restart-portal ()
+  "Restart xdg-desktop-portal when it runs, so it reads erwm's environment.
+A portal started before erwm, for example by an app early in the login
+or in a session that ended, keeps the desktop name it started with and
+picks its backends by it.  TryRestartUnit leaves a portal that does not
+run alone (org.freedesktop.systemd1(5)).  gliver restarts the portals
+at start as well (contrib/utils/xdg-desktop.scm)."
+  (when (erwm--systemd-p)
+    (erwm--systemd-call "TryRestartUnit" "xdg-desktop-portal.service"
+                        "replace")))
 
 (defun erwm--session-scope ()
   "Return the name of the systemd scope that holds this Emacs's session."

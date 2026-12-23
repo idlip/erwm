@@ -551,6 +551,9 @@ The next event still reaches its listener."
 
 ;;; Window management
 
+(defvar erwm-test--bound-by nil
+  "The units the stub bus reports as bound to graphical-session.target.")
+
 (defmacro erwm-test--with-stub-bus (calls systemd &rest body)
   "Run BODY with D-Bus stubbed, pushing each call that changes state onto
 CALLS.  SYSTEMD nil means no systemd --user on the bus; t means systemd
@@ -570,12 +573,14 @@ real functions back."
                     (push args ,calls))))
                ((symbol-function 'dbus-get-property)
                 (lambda (_bus _service path _interface property)
-                  (should (equal property "ActiveState"))
-                  (if (and (listp systemd)
-                           (member (string-remove-prefix "/unit/" path)
-                                   systemd))
-                      "active"
-                    "inactive"))))
+                  (pcase property
+                    ("BoundBy" erwm-test--bound-by)
+                    ("ActiveState"
+                     (if (and (listp systemd)
+                              (member (string-remove-prefix "/unit/" path)
+                                      systemd))
+                         "active"
+                       "inactive"))))))
        ,@body)))
 
 (ert-deftest erwm-test-start-and-stop ()
@@ -2383,7 +2388,10 @@ told; with `erwm-session-setup' nil nothing happens."
                        "SetEnvironment"
                        '(:array "WAYLAND_DISPLAY=wayland-river"
                                 "XDG_CURRENT_DESKTOP=erwm:river:wlroots"))
-                     ,erwm-test--scope-call)))
+                     ,erwm-test--scope-call
+                     ,(erwm-test--systemd-call
+                       "TryRestartUnit" "xdg-desktop-portal.service"
+                       "replace"))))
     (setq calls nil)
     (let ((process-environment (list "XDG_CURRENT_DESKTOP=sway")))
       (erwm-test--with-stub-bus calls nil
@@ -2405,6 +2413,30 @@ That session belongs to another desktop, as around a nested river."
         (erwm--set-up-session connection)))
     (should-not calls)
     (should-not (getenv "XDG_CURRENT_DESKTOP"))))
+
+(ert-deftest erwm-test-session-owner-named-and-stale-scope-ignored ()
+  "erwm names the unit of another desktop and leaves its session alone.
+The scope of an erwm session that ended does not count: erwm sets the
+session up again."
+  (let ((connection (erwm--connection-create :display "wayland-river"))
+        (process-environment (list "XDG_CURRENT_DESKTOP"))
+        (calls nil)
+        (said nil))
+    (cl-letf (((symbol-function 'message)
+               (lambda (format &rest arguments)
+                 (push (apply #'format-message format arguments) said))))
+      (let ((erwm-test--bound-by '("erwm-session-1.scope" "ewm.service")))
+        (erwm-test--with-stub-bus calls (list "graphical-session.target")
+          (let ((erwm-session-setup t))
+            (erwm--set-up-session connection)))))
+    (should-not calls)
+    (should (string-prefix-p "erwm: ewm.service runs this" (car said)))
+    (let ((erwm-test--bound-by '("erwm-session-1.scope")))
+      (erwm-test--with-stub-bus calls (list "graphical-session.target")
+        (let ((erwm-session-setup t))
+          (erwm--set-up-session connection))))
+    (should (equal (getenv "XDG_CURRENT_DESKTOP") "erwm:river:wlroots"))
+    (should (member erwm-test--scope-call calls))))
 
 (ert-deftest erwm-test-session-of-this-emacs ()
   "A new start of erwm in the Emacs that runs the session sends the

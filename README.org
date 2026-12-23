@@ -386,7 +386,7 @@ When =erwm-session-setup= is non-nil (default), =erwm-mode= sets up the desktop 
 2. =WAYLAND_DISPLAY= and =XDG_CURRENT_DESKTOP= go to the D-Bus activation environment and to systemd's user environment, so services they start, such as portals, reach this river.
 3. With systemd, Emacs moves into a transient scope, =erwm-session-PID.scope=, bound to =graphical-session.target=. The target starts with it, and the services that wait for it start too (xdg-desktop-portal needs it). The session lasts as long as Emacs; programs started from Emacs share its scope.
 
-When =graphical-session.target= is already active, the session belongs to another desktop (for example erwm in a nested river), and erwm changes nothing. Set the option to nil when a login script does this work.
+When =graphical-session.target= is already active, the session belongs to another desktop (for example erwm in a nested river, or EWM still running), and erwm changes nothing: no session setup, file chooser or server. The echo area names the unit that holds the session. A scope left by an erwm whose Emacs ended does not count. When erwm sets the session up and xdg-desktop-portal runs already, erwm restarts the portal, so it reads the new desktop name. Set the option to nil when a login script does this work.
 
 When =erwm-server= is non-nil (default), =erwm-mode= also starts the Emacs server, as EWM runs Emacs as a daemon: the screen sharing chooser and programs with =EDITOR=emacsclient= reach this Emacs. A server this Emacs runs already is kept; when another Emacs answers on the server's name, erwm warns. erwm stops only a server it started. Both happen only in an erwm desktop (=XDG_CURRENT_DESKTOP= names erwm).
 
