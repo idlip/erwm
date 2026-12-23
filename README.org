@@ -467,10 +467,18 @@ erwm asks each new app to draw no title bar or border of its own, so an app show
 | =erwm-utils-scratchpad-toggle= | show, hide or make a floating scratchpad, =*scratch*= by default; with a prefix, choose the buffer |
 | =erwm-utils-edit=              | edit the focused app's text field, or its selection, in a buffer; =C-c C-c= sends, =C-c C-k= drops   |
 | =erwm-utils-act=               | run =embark-act= on an app's selection (needs Embark)                                              |
+| =erwm-utils-consult-source=    | a =consult-buffer= source of app buffers, shown with the narrow key =a=                              |
 | =erwm-utils-run=               | run a shell command from home, in its own systemd scope when =systemd-run= exists                  |
 | =erwm-utils-command=           | turn a shell command into a key command; =C-h k= on the key shows the command                      |
 
 Apps from the launcher, open-with and =erwm-utils-run= run in their own systemd scope, so they outlive an Emacs restart. Typed text that matches no app runs as a shell command. =erwm-utils-open-with= needs =xdg-mime= (xdg-utils) for files. Password fields are never edited.
+
+With Consult, add the source; then =a SPC= in =consult-buffer= lists only apps:
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'consult
+  (add-to-list 'consult-buffer-sources 'erwm-utils-consult-source 'append))
+#+end_src
 
 A terminal as the scratchpad: give it an app id, and add that id to =erwm-floating-apps= so it floats when it starts:
 

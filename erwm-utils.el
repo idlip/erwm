@@ -365,6 +365,14 @@ app id of a command to `erwm-floating-apps' so that the app floats."
   (interactive)
   (quit-window t))
 
+(defvar erwm-utils-consult-source
+  `( :name "App" :narrow ?a :hidden t :category buffer
+     :history buffer-name-history :action ,#'switch-to-buffer
+     :items ,(lambda ()
+               (mapcar #'buffer-name
+                       (match-buffers '(derived-mode . erwm-app-mode)))))
+  "A `consult-buffer' source of app buffers, behind the narrow key a.")
+
 (defun erwm-utils-embark-target ()
   "Target the app's PRIMARY selection in an app buffer for `embark-act'."
   (when-let* (((derived-mode-p 'erwm-app-mode))

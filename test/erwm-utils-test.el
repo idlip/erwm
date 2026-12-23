@@ -530,6 +530,22 @@ Return (FLOATED RAN): the arguments of `pop-to-buffer' and the command run."
 
 (defvar embark-target-finders)
 
+(ert-deftest erwm-utils-test-consult-source-lists-apps ()
+  "The Consult source lists app buffers only, and switches to the choice."
+  (let ((app (generate-new-buffer "foot - foot"))
+        (other (generate-new-buffer "notes")))
+    (with-current-buffer app (erwm-app-mode))
+    (unwind-protect
+        (save-window-excursion
+          (should (equal (funcall (plist-get erwm-utils-consult-source :items))
+                         (list (buffer-name app))))
+          (funcall (plist-get erwm-utils-consult-source :action)
+                   (buffer-name app))
+          (should (eq (window-buffer) app))
+          (should (eq (plist-get erwm-utils-consult-source :narrow) ?a)))
+      (kill-buffer app)
+      (kill-buffer other))))
+
 (ert-deftest erwm-utils-test-act-adds-the-finder-once-and-acts ()
   "Each call runs `embark-act'; the finder joins the list once, in front."
   (let ((embark-target-finders '(other))
