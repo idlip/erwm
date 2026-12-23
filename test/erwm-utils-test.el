@@ -133,6 +133,25 @@ the annotation of Foot."
                        "--slice=app.slice" "--" "sh" "-c" "foot"))
                      (,(expand-file-name "~/") ("sh" "-c" "foot")))))))
 
+(ert-deftest erwm-utils-test-move-to-tab ()
+  "Moving a buffer to another tab shows it there and keeps this tab;
+moving it to this tab changes nothing."
+  (let ((buffer (generate-new-buffer "moving")))
+    (unwind-protect
+        (progn
+          (tab-bar-new-tab)
+          (tab-bar-select-tab 1)
+          (switch-to-buffer buffer)
+          (erwm-utils-move-to-tab 1)
+          (should (eq (window-buffer) buffer))
+          (erwm-utils-move-to-tab 2)
+          (should (eq (tab-bar--current-tab-index) 0))
+          (should-not (eq (window-buffer) buffer))
+          (tab-bar-select-tab 2)
+          (should (eq (window-buffer) buffer)))
+      (tab-bar-close-other-tabs)
+      (kill-buffer buffer))))
+
 (ert-deftest erwm-utils-test-terminal ()
   "The terminal command runs $TERMINAL, or a new eshell without it."
   (let ((runs nil))

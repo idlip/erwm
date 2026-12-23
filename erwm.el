@@ -80,6 +80,7 @@
 ;; The default keys below name erwm-utils commands, so they work in an
 ;; install that made no autoloads, such as a plain `load-path' entry.
 (autoload 'erwm-utils-terminal "erwm-utils" nil t)
+(autoload 'erwm-utils-move-to-tab "erwm-utils" nil t)
 (autoload 'erwm-utils-launch "erwm-utils" nil t)
 (autoload 'erwm-utils-scratchpad-toggle "erwm-utils" nil t)
 (autoload 'erwm-utils-edit "erwm-utils" nil t)
@@ -114,6 +115,15 @@ erwm starts; a change takes effect at the next start of `erwm-mode'."
   "s-8" #'tab-bar-select-tab
   "s-9" #'tab-last
   "s-0" #'tab-recent
+  "S-s-1" #'erwm-utils-move-to-tab
+  "S-s-2" #'erwm-utils-move-to-tab
+  "S-s-3" #'erwm-utils-move-to-tab
+  "S-s-4" #'erwm-utils-move-to-tab
+  "S-s-5" #'erwm-utils-move-to-tab
+  "S-s-6" #'erwm-utils-move-to-tab
+  "S-s-7" #'erwm-utils-move-to-tab
+  "S-s-8" #'erwm-utils-move-to-tab
+  "S-s-9" #'erwm-utils-move-to-tab
   "s-<tab>" #'tab-next
   "S-s-<tab>" #'tab-previous
   "s-o" #'other-frame

@@ -112,6 +112,19 @@
                                    (list "sh" "-c" command)))))
 
 ;;;###autoload
+(defun erwm-utils-move-to-tab (tab-number)
+  "Move this window's buffer to tab TAB-NUMBER, the key's digit, and stay here."
+  (interactive (list (- (event-basic-type last-command-event) ?0)))
+  (let ((buffer (current-buffer))
+        (here (1+ (cl-position 'current-tab (funcall tab-bar-tabs-function)
+                               :key #'car))))
+    (unless (= tab-number here)
+      (switch-to-prev-buffer)
+      (tab-bar-select-tab tab-number)
+      (pop-to-buffer-same-window buffer)
+      (tab-bar-switch-to-recent-tab))))
+
+;;;###autoload
 (defun erwm-utils-terminal ()
   "Start the terminal that $TERMINAL names, or a new eshell when it is unset."
   (interactive)

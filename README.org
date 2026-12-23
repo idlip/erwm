@@ -233,6 +233,7 @@ Keys take effect at the next start of =erwm-mode=. A key river cannot send, such
 | =S-s-<arrow>=          | =windmove-swap-states-left= ...   | swap with the window on that side             |
 | =s-1= to =s-8=           | =tab-bar-select-tab=              | go to that tab                                |
 | =s-9=, =s-0=             | =tab-last=, =tab-recent=            | last tab, previous tab                        |
+| =S-s-1= to =S-s-9=       | =erwm-utils-move-to-tab=          | move the buffer to that tab, stay here        |
 | =s-TAB=, =S-s-TAB=       | =tab-next=, =tab-previous=          | next and previous tab                         |
 | =s-o=                  | =other-frame=                     | next monitor                                  |
 | =s-f=                  | =erwm-fullscreen-toggle=          | fullscreen an app, zoom any other buffer      |
@@ -459,6 +460,7 @@ erwm asks each new app to draw no title bar or border of its own, so an app show
 |------------------------------+--------------------------------------------------------------------------------------------------|
 | =erwm-utils-launch=            | run a desktop app with =completing-read=; with a prefix, also app actions and =PATH= programs        |
 | =erwm-utils-terminal=          | start =$TERMINAL=, or a new eshell when it is unset                                                |
+| =erwm-utils-move-to-tab=       | move this window's buffer to the tab of the key's digit (=S-s-1= to =S-s-9=), and stay on this tab      |
 | =erwm-utils-open-with=         | open a file or URL in an app chosen from those that open its type; in dired, the file at point   |
 | =erwm-utils-media-play-pause=  | play or pause the media player over D-Bus (MPRIS), no playerctl; =-next= and =-previous= skip        |
 | =erwm-utils-scratchpad-toggle= | show, hide or make a floating scratchpad, =*scratch*= by default; with a prefix, choose the buffer |
