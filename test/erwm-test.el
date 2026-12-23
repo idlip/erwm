@@ -3461,6 +3461,24 @@ the frame leaves fullscreen and is placed again."
                                (* #x0303 65537) #xffffffff))))
       (set-face-foreground 'window-divider old))))
 
+(ert-deftest erwm-test-focus-goes-to-the-minibuffer-frame ()
+  "While the minibuffer is active, the keys go to the frame that shows it,
+not to the selected frame, such as a float that borrows it."
+  (let ((connection (erwm--connection-create))
+        (asked nil)
+        (minibuffer nil))
+    (cl-letf (((symbol-function 'active-minibuffer-window)
+               (lambda () minibuffer))
+              ((symbol-function 'window-frame)
+               (lambda (window)
+                 (if (eq window 'monitor-minibuffer) 'monitor-frame 'float)))
+              ((symbol-function 'erwm--frame-window)
+               (lambda (_connection frame) (push frame asked) frame)))
+      (with-temp-buffer
+        (should (eq (erwm--focus-target connection) 'float))
+        (setq minibuffer 'monitor-minibuffer)
+        (should (eq (erwm--focus-target connection) 'monitor-frame))))))
+
 (ert-deftest erwm-test-focus-follows-selected-window ()
   "Keys go to the app in the selected window, else to the frame.
 A click on an app selects the Emacs window that shows it."

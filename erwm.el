@@ -2312,7 +2312,14 @@ last window too (rau-be.el)."
         (erwm--connection-focused connection) nil))
 
 (defun erwm--focus-target (connection)
-  "Return the `erwm--window' that should have the keys on CONNECTION."
+  "Return the `erwm--window' that should have the keys on CONNECTION.
+When Emacs has them, that is the frame of the active minibuffer, else
+the selected frame.  A float borrows the minibuffer of the monitor
+frame under it, so the two differ there.  Emacs turns each focus-in
+into a switch to that frame, without asking where the frame's input
+goes (internal-handle-focus-in in keyboard.c): with the keys on the
+float, \\[execute-extended-command] in a float lost its minibuffer to
+the float's window."
   (let ((app (buffer-local-value 'erwm--app
                                  (window-buffer (selected-window)))))
     (if (and app
@@ -2321,7 +2328,9 @@ last window too (rau-be.el)."
              (eq (get-buffer-window (erwm--window-buffer app) 'visible)
                  (selected-window)))
         app
-      (erwm--frame-window connection (selected-frame)))))
+      (erwm--frame-window connection
+                          (window-frame (or (active-minibuffer-window)
+                                            (selected-window)))))))
 
 (defun erwm--emacs-has-keyboard-p (connection)
   "Return non-nil while Emacs itself needs the keys on CONNECTION.
