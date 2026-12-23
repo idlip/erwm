@@ -193,7 +193,7 @@ Each app window is a buffer in =erwm-app-mode=, named "TITLE - APP_ID" (the titl
 
 - Showing the buffer in an Emacs window shows the app over the body of that window, above its mode line, cut to the window.
 - When no window shows the buffer, the app is hidden.
-- When two windows show the buffer, the app is in the selected one; the other shows "This app is shown in another Emacs window."
+- An app shows in one window at a time. After =C-x 2= the app stays in the selected window, and the new window shows another buffer; =C-x b= to the app in another window moves it there.
 - Killing the buffer asks the app to close; the buffer goes away when the app has closed.
 - Text inserted into the buffer, by =yank=, =insert= or any command, goes into the app's focused text field.
 

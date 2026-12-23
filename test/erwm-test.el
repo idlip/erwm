@@ -4298,6 +4298,53 @@ The output has CAPTURES screen captures, none by default."
         (should-not (erwm--screencast-hidden-p connection window frame-window))
       (kill-buffer buffer))))
 
+(ert-deftest erwm-test-app-in-one-window ()
+  "An app buffer stays in one window: a split leaves it in the selected
+window, a switch in another window moves it there, and the window that
+loses it shows a buffer no window shows.  Floats are left alone."
+  (let ((app (generate-new-buffer "app"))
+        (spare (generate-new-buffer "spare")))
+    (with-current-buffer app (erwm-app-mode))
+    (save-window-excursion
+      (unwind-protect
+          (let* ((top (selected-window))
+                 (bottom (progn (set-window-buffer top app)
+                                (split-window top)))
+                 (side (split-window top nil 'right)))
+            ;; side shows spare, which bottom showed before app.
+            (set-window-buffer bottom spare)
+            (set-window-buffer bottom app)
+            (set-window-buffer side spare)
+            (with-current-buffer app
+              (erwm--keep-app-in-one-window bottom))
+            (should (eq (window-buffer top) app))
+            (should-not (memq (window-buffer bottom) (list app spare)))
+            (set-window-buffer bottom app)
+            (select-window bottom)
+            (with-current-buffer app
+              (erwm--keep-app-in-one-window bottom))
+            (should (eq (window-buffer bottom) app))
+            (should-not (eq (window-buffer top) app))
+            ;; A run for a window that no longer shows the app does
+            ;; nothing, though two windows show it.
+            (set-window-buffer top app)
+            (select-window side)
+            (with-current-buffer app
+              (erwm--keep-app-in-one-window side))
+            (should (eq (window-buffer top) app))
+            (should (eq (window-buffer bottom) app))
+            (cl-letf (((symbol-function 'frame-parameter)
+                       (lambda (_frame name) (eq name 'erwm-floating))))
+              (with-current-buffer app
+                (erwm--keep-app-in-one-window top)))
+            (should (eq (window-buffer top) app))
+            (should (eq (window-buffer bottom) app))
+            (should (memq #'erwm--keep-app-in-one-window
+                          (buffer-local-value 'window-buffer-change-functions
+                                              app))))
+        (kill-buffer app)
+        (kill-buffer spare)))))
+
 (ert-deftest erwm-test-app-windows-pick-as-get-buffer-window ()
   "The one walk over windows picks the window `get-buffer-window' picks:
 the selected one when it shows the app, else the first one found."

@@ -1241,6 +1241,8 @@ once the app has closed.  Text inserted into the buffer, by `insert',
 the same part."
   (setq buffer-read-only nil
         buffer-undo-list t)
+  (add-hook 'window-buffer-change-functions #'erwm--keep-app-in-one-window
+            nil t)
   (add-hook 'after-change-functions #'erwm--app-changed nil t)
   (add-hook 'kill-buffer-query-functions #'erwm--kill-buffer-query nil t))
 
@@ -2051,6 +2053,29 @@ of a sequence's."
                                   (with-memoization (alist-get frame scales)
                                     (erwm--frame-scale frame)))))))))
      (erwm--connection-windows connection))))
+
+(defun erwm--keep-app-in-one-window (window)
+  "Keep the app of this buffer in one Emacs window, after WINDOW got it.
+A buffer-local `window-buffer-change-functions' function.  river shows
+a window at one place only (river_window_v1), so a second Emacs window
+showed only the placeholder text, and the app jumped to whichever of
+the two was selected, also when the pointer crossed one with
+`focus-follows-mouse'.  Now the selected window keeps the app when it
+shows it, else WINDOW, which just got it; every other window goes back
+to its previous buffer, one that no visible window shows.  So \\[split-window-below]
+leaves the app where it was, and \\[switch-to-buffer] in another window
+moves it there.  rau, reka and EXWM keep an app in one window too
+\(rau.el, reka.el, exwm-layout.el).  A floating frame's window is left
+to `erwm--manage-left-floats'."
+  (when (eq (window-buffer window) (current-buffer))
+    (let ((keeper (if (eq (window-buffer) (current-buffer))
+                      (selected-window)
+                    window))
+          (switch-to-prev-buffer-skip 'visible))
+      (dolist (other (get-buffer-window-list nil 'nomini 'visible))
+        (unless (or (eq other keeper)
+                    (frame-parameter (window-frame other) 'erwm-floating))
+          (switch-to-prev-buffer other))))))
 
 (defun erwm--app-windows ()
   "Return (APP . EMACS-WINDOW) for each app shown on a visible frame.
