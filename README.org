@@ -56,6 +56,7 @@ erwm makes Emacs the desktop, so most tools can be Emacs packages. [[https://mel
 - Desktop shell: [[https://github.com/noctalia-dev/noctalia][noctalia]], for the bar, notifications, the lock screen and the rest of the desktop that Emacs does not do.
 - Terminal: [[https://codeberg.org/ezemtsov/el-rio][el-rio]], an Emacs-like terminal.
 - Browser: [[https://github.com/atlas-engineer/nyxt][Nyxt]] or [[https://github.com/glide-browser/glide][Glide]], Emacs-like browsers with more config.
+- Menus for shell scripts (dmenu style): [[https://github.com/agzam/mxp][mxp]], which runs =completing-read= in this Emacs and prints the choice.
 - More programs: the sway wiki's [[https://github.com/swaywm/sway/wiki/Useful-add-ons-for-sway][useful add-ons]] and the [[https://github.com/mangowm/mango/wiki][mango wiki]].
 
 For my personal configuration, which runs erwm (& ewm) every day, is [[https://github.com/idlip/d-nix/blob/master/d-setup.org][d-setup.org]] in d-nix.
