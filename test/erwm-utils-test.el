@@ -505,6 +505,7 @@ The tab's buffer list and the mode come back as they were."
                                            (not (equal (car candidate) "inside"))))))))
      (should (memq #'erwm-utils--focus-frame after-make-frame-functions))
      (should (eq (key-binding (kbd "C-x t F")) #'erwm-utils-tab-focus-toggle))
+     (should (eq (key-binding (kbd "C-x t g")) #'erwm-utils-tab-goto-buffer))
      (should (eq (key-binding (kbd "C-x t o")) #'tab-next))
      (erwm-utils-tab-focus-mode -1)
      (should-not (eq (key-binding (kbd "C-x t F")) #'erwm-utils-tab-focus-toggle))
@@ -534,6 +535,33 @@ The tab's buffer list and the mode come back as they were."
          (call-interactively #'erwm-utils-tab-take-buffer))
        (should (eq (window-buffer) outside)))
      (should (erwm-utils-tab-buffer-p outside)))))
+
+(ert-deftest erwm-utils-test-tab-goto-buffer-goes-to-its-tab-or-shows-here ()
+  "Going to a buffer selects the tab and window that show it, else shows it here."
+  (erwm-utils-test--with-tab
+   (lambda (inside outside)
+     (save-window-excursion
+       (erwm-utils-tab-focus-mode 1)
+       (switch-to-buffer inside)
+       (let ((tab-bar-new-tab-choice "*scratch*"))
+         (tab-bar-new-tab))
+       (should-not (member (buffer-name inside)
+                           (erwm-utils-test--offered
+                            (lambda () (read-buffer "Buffer: ")))))
+       (let ((completing-read-function
+              (lambda (_prompt table predicate &rest _)
+                (should (member (buffer-name inside)
+                                (all-completions "" table predicate)))
+                (buffer-name inside))))
+         (call-interactively #'erwm-utils-tab-goto-buffer))
+       (should (equal (tab-bar--current-tab-index) 0))
+       (should (eq (window-buffer) inside))
+       (tab-bar-select-tab 2)
+       (let ((tabs (length (tab-bar-tabs))))
+         (erwm-utils-tab-goto-buffer outside)
+         (should (= (length (tab-bar-tabs)) tabs))
+         (should (equal (tab-bar--current-tab-index) 1))
+         (should (eq (window-buffer) outside)))))))
 
 (defun erwm-utils-test--edit (field)
   "Open the edit buffer for FIELD; return (TEXT POINT FIELD) and kill it."

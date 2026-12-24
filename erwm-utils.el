@@ -314,6 +314,7 @@ With the Org agenda: (or \"\\\\*scratch\\\\*\" (derived-mode . org-agenda-mode))
   :doc "Keys of `erwm-utils-tab-focus-mode', under the tab prefix C-x t."
   "C-x t F" #'erwm-utils-tab-focus-toggle
   "C-x t a" #'erwm-utils-tab-take-buffer
+  "C-x t g" #'erwm-utils-tab-goto-buffer
   "C-x t c" #'erwm-utils-tab-focus-reset)
 
 ;;;###autoload
@@ -392,20 +393,32 @@ A frame's first tab, which `tab-bar-tabs' makes on first use, keeps its buffers.
              (erwm-utils--tab-focused-p))
     (erwm-utils-tab-focus-reset)))
 
+(defun erwm-utils--read-any-buffer (prompt &optional predicate)
+  "Read a buffer from all tabs with PROMPT, as `read-buffer' with PREDICATE."
+  (let ((read-buffer-function (if erwm-utils-tab-focus-mode
+                                  erwm-utils--read-buffer-function
+                                read-buffer-function)))
+    (read-buffer prompt nil t predicate)))
+
 ;;;###autoload
 (defun erwm-utils-tab-take-buffer (buffer)
   "Switch to BUFFER from another tab, so that it joins the current tab."
-  (interactive (list (let ((read-buffer-function
-                            (if erwm-utils-tab-focus-mode
-                                erwm-utils--read-buffer-function
-                              read-buffer-function)))
-                       (read-buffer "Take buffer: " nil t
-                                    (and (erwm-utils--tab-focused-p)
-                                         (lambda (candidate)
-                                           (not (erwm-utils-tab-buffer-p
-                                                 (get-buffer (or (car-safe candidate)
-                                                                 candidate))))))))))
+  (interactive (list (erwm-utils--read-any-buffer
+                      "Take buffer: "
+                      (and (erwm-utils--tab-focused-p)
+                           (lambda (candidate)
+                             (not (erwm-utils-tab-buffer-p
+                                   (get-buffer (or (car-safe candidate)
+                                                   candidate)))))))))
   (switch-to-buffer buffer))
+
+;;;###autoload
+(defun erwm-utils-tab-goto-buffer (buffer)
+  "Go to the tab and window that show BUFFER, on any monitor, or show it here."
+  (interactive (list (erwm-utils--read-any-buffer "Go to buffer: ")))
+  (if (tab-bar-get-buffer-tab buffer t)
+      (pop-to-buffer buffer '((display-buffer-in-tab) (reusable-frames . t)))
+    (pop-to-buffer-same-window buffer)))
 
 (defvar-local erwm-utils--edit-field nil
   "The text field this buffer edits, from `erwm-read-text-field'.")
