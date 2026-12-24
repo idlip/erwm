@@ -513,17 +513,24 @@ The tab's buffer list and the mode come back as they were."
      (should-not (frame-parameter nil 'buffer-predicate))
      (should-not (memq #'erwm-utils--focus-frame after-make-frame-functions)))))
 
-(ert-deftest erwm-utils-test-tab-take-buffer-offers-all-and-joins ()
-  "Taking a buffer offers every buffer, and the chosen one joins the tab."
+(ert-deftest erwm-utils-test-tab-take-buffer-offers-others-and-joins ()
+  "Taking offers the buffers of other tabs, all without focus; the pick joins."
   (erwm-utils-test--with-tab
-   (lambda (_inside outside)
-     (erwm-utils-tab-focus-mode 1)
+   (lambda (inside outside)
+     (let* (offered
+            (completing-read-function
+             (lambda (_prompt table predicate &rest _)
+               (setq offered (all-completions "" table predicate))
+               (buffer-name (window-buffer)))))
+       (call-interactively #'erwm-utils-tab-take-buffer)
+       (should (member (buffer-name inside) offered))
+       (erwm-utils-tab-focus-mode 1)
+       (call-interactively #'erwm-utils-tab-take-buffer)
+       (should (member (buffer-name outside) offered))
+       (should-not (member (buffer-name inside) offered)))
      (save-window-excursion
        (let ((completing-read-function
-              (lambda (_prompt table predicate &rest _)
-                (should (member (buffer-name outside)
-                                (all-completions "" table predicate)))
-                (buffer-name outside))))
+              (lambda (&rest _) (buffer-name outside))))
          (call-interactively #'erwm-utils-tab-take-buffer))
        (should (eq (window-buffer) outside)))
      (should (erwm-utils-tab-buffer-p outside)))))

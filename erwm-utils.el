@@ -394,12 +394,17 @@ A frame's first tab, which `tab-bar-tabs' makes on first use, keeps its buffers.
 
 ;;;###autoload
 (defun erwm-utils-tab-take-buffer (buffer)
-  "Switch to BUFFER from any tab, so that it joins the current tab."
+  "Switch to BUFFER from another tab, so that it joins the current tab."
   (interactive (list (let ((read-buffer-function
                             (if erwm-utils-tab-focus-mode
                                 erwm-utils--read-buffer-function
                               read-buffer-function)))
-                       (read-buffer "Take buffer: " nil t))))
+                       (read-buffer "Take buffer: " nil t
+                                    (and (erwm-utils--tab-focused-p)
+                                         (lambda (candidate)
+                                           (not (erwm-utils-tab-buffer-p
+                                                 (get-buffer (or (car-safe candidate)
+                                                                 candidate))))))))))
   (switch-to-buffer buffer))
 
 (defvar-local erwm-utils--edit-field nil
