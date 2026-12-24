@@ -315,7 +315,7 @@ While a minibuffer is open in a frame, nothing in that frame is fullscreen: the 
 
 * Workspaces
 
-Emacs tabs (=tab-bar-mode=) are the workspaces. Each frame has its own tabs, so each monitor has its own workspaces. Switching tabs shows and hides apps as any buffer switch does; =s-1= to =s-9= switch them. erwm has no workspace code of its own. Packages such as activities.el and bufferlo add more on top of tabs.
+Emacs tabs (=tab-bar-mode=) are the workspaces. Each frame has its own tabs, so each monitor has its own workspaces. Switching tabs shows and hides apps as any buffer switch does; =s-1= to =s-9= switch them. erwm has no workspace code of its own. =erwm-utils-tab-focus-mode= keeps each tab to its own buffers ([[#desktop-batteries-erwm-utils][Desktop batteries]]). Packages such as activities.el and bufferlo add more on top of tabs.
 
 * Quitting and restarting
 
@@ -465,6 +465,7 @@ erwm asks each new app to draw no title bar or border of its own, so an app show
 | =erwm-utils-open-with=         | open a file or URL in an app chosen from those that open its type; in dired, the file at point   |
 | =erwm-utils-media-play-pause=  | play or pause the media player over D-Bus (MPRIS), no playerctl; =-next= and =-previous= skip        |
 | =erwm-utils-scratchpad-toggle= | show, hide or make a floating scratchpad, =*scratch*= by default; with a prefix, choose the buffer |
+| =erwm-utils-tab-focus-mode=    | keep =C-x b=, =previous-buffer= and =next-buffer= to the buffers of the current tab                  |
 | =erwm-utils-edit=              | edit the focused app's text field, or its selection, in a buffer; =C-c C-c= sends, =C-c C-k= drops   |
 | =erwm-utils-act=               | run =embark-act= on an app's selection (needs Embark)                                              |
 | =erwm-utils-consult-source=    | a =consult-buffer= source of app buffers, shown with the narrow key =a=                              |
@@ -485,6 +486,24 @@ A terminal as the scratchpad: give it an app id, and add that id to =erwm-floati
 #+begin_src emacs-lisp
 (setopt erwm-utils-scratchpad (erwm-app-match :app-id "scratchpad")
         erwm-utils-scratchpad-function "foot --app-id=scratchpad")
+#+end_src
+
+Tab focus: with every app a buffer, the buffer list grows fast. =erwm-utils-tab-focus-mode= keeps each tab to its own buffers: those selected or buried in it, and those it shows. A new tab starts with only the buffer it shows. While the mode is on:
+
+| Key       | Command                       | Does                                                  |
+|-----------+-------------------------------+-------------------------------------------------------|
+| =C-x t F= | =erwm-utils-tab-focus-toggle= | turn focus on or off for this tab only                |
+| =C-x t a= | =erwm-utils-tab-take-buffer=  | choose from all buffers; the buffer joins this tab    |
+| =C-x t c= | =erwm-utils-tab-focus-reset=  | start this tab clean, with only the buffers it shows  |
+
+=C-x <left>= and =C-x <right>= (=previous-buffer=, =next-buffer=) stay in the tab. =erwm-utils-tab-focus-all= nil focuses only the tabs turned on with =C-x t F=. Send buffers to a tab when they open with =display-buffer-in-tab=, and give =consult-buffer= the same list:
+
+#+begin_src emacs-lisp
+(erwm-utils-tab-focus-mode 1)
+(add-to-list 'display-buffer-alist
+             `(,(erwm-app-match :app-id "firefox")
+               (display-buffer-in-tab (tab-name . "web"))))
+(setopt consult-buffer-list-function #'consult--frame-buffer-list)
 #+end_src
 
 Planned:
@@ -616,6 +635,7 @@ Functions for configuration: =erwm-app-match= (a =display-buffer-alist= conditio
 - Frames made by the user or a package (=C-x 5 2=, =emacsclient -c=, ediff) float and show.
 - =erwm-app-id= and =erwm-app-title=; =erwm-app-mode-hook= sees the app.
 - =erwm-utils-run=, =erwm-utils-command= and =erwm-utils-terminal=.
+- =erwm-utils-tab-focus-mode=: each tab keeps to its own buffers for =C-x b= and previous and next buffer.
 - Transient menus and =repeat-mode= keep their keys when started from an app.
 - Less garbage in each manage sequence, and a large clipboard copy no longer freezes Emacs.
 

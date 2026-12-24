@@ -397,6 +397,128 @@ Return (FLOATED RAN): the arguments of `pop-to-buffer' and the command run."
   (should (equal (erwm-utils-test--toggle (rx bos "none" eos) #'ignore)
                  '(nil nil))))
 
+(defun erwm-utils-test--with-tab (function)
+  "Call FUNCTION with a buffer in the current tab and one outside it.
+The tab's buffer list and the mode come back as they were."
+  (let ((inside (generate-new-buffer "inside"))
+        (outside (generate-new-buffer "outside"))
+        (buffers (frame-parameter nil 'buffer-list))
+        (buried (frame-parameter nil 'buried-buffer-list))
+        (read-buffer-function nil)
+        (erwm-utils--read-buffer-function nil))
+    (unwind-protect
+        (progn
+          (set-frame-parameter nil 'buffer-list (list inside))
+          (set-frame-parameter nil 'buried-buffer-list nil)
+          (funcall function inside outside))
+      (erwm-utils-tab-focus-mode -1)
+      (set-frame-parameter nil 'tabs nil)
+      (set-frame-parameter nil 'buffer-list buffers)
+      (set-frame-parameter nil 'buried-buffer-list buried)
+      (kill-buffer inside)
+      (kill-buffer outside))))
+
+(defun erwm-utils-test--offered (function)
+  "Call FUNCTION and return the buffer names that `read-buffer' offered."
+  (let (offered)
+    (let ((completing-read-function
+           (lambda (_prompt table predicate &rest _)
+             (setq offered (all-completions "" table predicate))
+             (car offered))))
+      (funcall function))
+    offered))
+
+(ert-deftest erwm-utils-test-tab-focus-keeps-to-the-tab ()
+  "A focused tab keeps to its selected, buried and shown buffers."
+  (erwm-utils-test--with-tab
+   (lambda (inside outside)
+     (should (erwm-utils-tab-buffer-p outside))
+     (erwm-utils-tab-focus-mode 1)
+     (should (erwm-utils-tab-buffer-p inside))
+     (should-not (erwm-utils-tab-buffer-p outside))
+     (save-window-excursion
+       (display-buffer outside '(display-buffer-pop-up-window))
+       (should (erwm-utils-tab-buffer-p outside)))
+     (set-frame-parameter nil 'buried-buffer-list (list outside))
+     (should (erwm-utils-tab-buffer-p outside)))))
+
+(ert-deftest erwm-utils-test-tab-focus-new-tab-starts-clean ()
+  "A new focused tab knows only what it shows; the old tab keeps its buffers."
+  (erwm-utils-test--with-tab
+   (lambda (inside _outside)
+     (save-window-excursion
+       (erwm-utils-tab-focus-mode 1)
+       (tab-bar-new-tab)
+       (should-not (erwm-utils-tab-buffer-p inside))
+       (should (erwm-utils-tab-buffer-p (window-buffer)))
+       (tab-bar-select-tab 1)
+       (should (erwm-utils-tab-buffer-p inside))
+       (let ((erwm-utils-tab-focus-all nil))
+         (tab-bar-new-tab)
+         (should (memq inside (frame-parameter nil 'buffer-list))))))))
+
+(ert-deftest erwm-utils-test-tab-focus-toggle-works-on-one-tab ()
+  "With focus off for all tabs, the toggle turns it on and off for this tab."
+  (erwm-utils-test--with-tab
+   (lambda (inside outside)
+     (let ((erwm-utils-tab-focus-all nil)
+           (inhibit-message t))
+       (set-frame-parameter nil 'buried-buffer-list (list outside))
+       (erwm-utils-tab-focus-toggle)
+       (should erwm-utils-tab-focus-mode)
+       (should-not (erwm-utils-tab-buffer-p outside))
+       (should-not (erwm-utils-tab-buffer-p inside))
+       (should (equal (frame-parameter nil 'buffer-list) (list (window-buffer))))
+       (erwm-utils-tab-focus-toggle)
+       (should (erwm-utils-tab-buffer-p outside))
+       (erwm-utils-tab-focus-mode 1)
+       (should (erwm-utils-tab-buffer-p outside))))))
+
+(ert-deftest erwm-utils-test-tab-focus-mode-scopes-reading-and-comes-back ()
+  "The mode offers only the tab's buffers, keeps one wrap, and undoes itself."
+  (erwm-utils-test--with-tab
+   (lambda (inside outside)
+     (erwm-utils-tab-focus-mode 1)
+     (erwm-utils-tab-focus-mode 1)
+     (should (eq read-buffer-function #'erwm-utils--read-buffer))
+     (should-not erwm-utils--read-buffer-function)
+     (should (eq (frame-parameter nil 'buffer-predicate)
+                 #'erwm-utils-tab-buffer-p))
+     (let ((offered (erwm-utils-test--offered
+                     (lambda () (read-buffer "Buffer: ")))))
+       (should (member (buffer-name inside) offered))
+       (should-not (member (buffer-name outside) offered)))
+     (should-not (member (buffer-name inside)
+                         (erwm-utils-test--offered
+                          (lambda ()
+                            (read-buffer "Buffer: " nil nil
+                                         (lambda (candidate)
+                                           (not (equal (car candidate) "inside"))))))))
+     (should (memq #'erwm-utils--focus-frame after-make-frame-functions))
+     (should (eq (key-binding (kbd "C-x t F")) #'erwm-utils-tab-focus-toggle))
+     (should (eq (key-binding (kbd "C-x t o")) #'tab-next))
+     (erwm-utils-tab-focus-mode -1)
+     (should-not (eq (key-binding (kbd "C-x t F")) #'erwm-utils-tab-focus-toggle))
+     (should-not (memq #'erwm-utils--tab-opened tab-bar-tab-post-open-functions))
+     (should-not read-buffer-function)
+     (should-not (frame-parameter nil 'buffer-predicate))
+     (should-not (memq #'erwm-utils--focus-frame after-make-frame-functions)))))
+
+(ert-deftest erwm-utils-test-tab-take-buffer-offers-all-and-joins ()
+  "Taking a buffer offers every buffer, and the chosen one joins the tab."
+  (erwm-utils-test--with-tab
+   (lambda (_inside outside)
+     (erwm-utils-tab-focus-mode 1)
+     (save-window-excursion
+       (let ((completing-read-function
+              (lambda (_prompt table predicate &rest _)
+                (should (member (buffer-name outside)
+                                (all-completions "" table predicate)))
+                (buffer-name outside))))
+         (call-interactively #'erwm-utils-tab-take-buffer))
+       (should (eq (window-buffer) outside)))
+     (should (erwm-utils-tab-buffer-p outside)))))
+
 (defun erwm-utils-test--edit (field)
   "Open the edit buffer for FIELD; return (TEXT POINT FIELD) and kill it."
   (save-window-excursion

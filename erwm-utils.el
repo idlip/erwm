@@ -293,6 +293,107 @@ app id of a command to `erwm-floating-apps' so that the app floats."
            (user-error "erwm-utils: The scratchpad needs %s" make))
           (t (erwm-utils-run make)))))
 
+(defcustom erwm-utils-tab-focus-all t
+  "Non-nil makes `erwm-utils-tab-focus-mode' keep every tab to its buffers.
+Nil keeps only the tabs turned on with `erwm-utils-tab-focus-toggle'."
+  :type 'boolean
+  :group 'erwm
+  :package-version '(erwm . "0.2.0"))
+
+(defvar erwm-utils--read-buffer-function nil
+  "The `read-buffer-function' that `erwm-utils-tab-focus-mode' wraps.")
+
+(defvar-keymap erwm-utils-tab-focus-mode-map
+  :doc "Keys of `erwm-utils-tab-focus-mode', under the tab prefix C-x t."
+  "C-x t F" #'erwm-utils-tab-focus-toggle
+  "C-x t a" #'erwm-utils-tab-take-buffer
+  "C-x t c" #'erwm-utils-tab-focus-reset)
+
+;;;###autoload
+(define-minor-mode erwm-utils-tab-focus-mode
+  "Keep buffer switching to the buffers of the current tab.
+\\{erwm-utils-tab-focus-mode-map}"
+  :global t
+  :group 'erwm
+  :package-version '(erwm . "0.2.0")
+  (if erwm-utils-tab-focus-mode
+      (progn
+        (unless (eq read-buffer-function #'erwm-utils--read-buffer)
+          (setq erwm-utils--read-buffer-function read-buffer-function
+                read-buffer-function #'erwm-utils--read-buffer))
+        (add-hook 'after-make-frame-functions #'erwm-utils--focus-frame)
+        (add-hook 'tab-bar-tab-post-open-functions #'erwm-utils--tab-opened)
+        (mapc #'erwm-utils--focus-frame (frame-list)))
+    (setq read-buffer-function erwm-utils--read-buffer-function)
+    (remove-hook 'after-make-frame-functions #'erwm-utils--focus-frame)
+    (remove-hook 'tab-bar-tab-post-open-functions #'erwm-utils--tab-opened)
+    (dolist (frame (frame-list))
+      (when (eq (frame-parameter frame 'buffer-predicate)
+                #'erwm-utils-tab-buffer-p)
+        (set-frame-parameter frame 'buffer-predicate nil)))))
+
+(defun erwm-utils--tab-focused-p ()
+  "Return non-nil when the current tab keeps to its own buffers."
+  (and erwm-utils-tab-focus-mode
+       (alist-get 'erwm-focus (cdr (assq 'current-tab (tab-bar-tabs)))
+                  erwm-utils-tab-focus-all)))
+
+(defun erwm-utils-tab-buffer-p (buffer)
+  "Return non-nil when BUFFER belongs to the current tab, or the tab has no focus."
+  (or (not (erwm-utils--tab-focused-p))
+      (memq buffer (frame-parameter nil 'buffer-list))
+      (memq buffer (frame-parameter nil 'buried-buffer-list))
+      (get-buffer-window buffer)))
+
+(defun erwm-utils--read-buffer (prompt &optional default require-match predicate)
+  "Read a buffer of the current tab, as `read-buffer' reads with PROMPT.
+DEFAULT, REQUIRE-MATCH and PREDICATE are those of `read-buffer'."
+  (let ((read-buffer-function erwm-utils--read-buffer-function))
+    (read-buffer prompt default require-match
+                 (lambda (candidate)
+                   (and (erwm-utils-tab-buffer-p
+                         (get-buffer (or (car-safe candidate) candidate)))
+                        (or (not predicate) (funcall predicate candidate)))))))
+
+(defun erwm-utils--focus-frame (frame)
+  "Let `switch-to-prev-buffer' and `other-buffer' keep to FRAME's tab."
+  (set-frame-parameter frame 'buffer-predicate #'erwm-utils-tab-buffer-p))
+
+;;;###autoload
+(defun erwm-utils-tab-focus-toggle ()
+  "Turn focus on or off for the current tab only."
+  (interactive)
+  (let ((focus (not (erwm-utils--tab-focused-p))))
+    (setf (alist-get 'erwm-focus (cdr (assq 'current-tab (tab-bar-tabs)))) focus)
+    (erwm-utils-tab-focus-mode 1)
+    (when focus
+      (erwm-utils-tab-focus-reset))
+    (message "erwm-utils: Tab focus %s" (if focus "on" "off"))))
+
+(defun erwm-utils-tab-focus-reset ()
+  "Start the current tab clean: it keeps only the buffers its windows show."
+  (interactive)
+  (set-frame-parameter nil 'buffer-list
+                       (delete-dups (mapcar #'window-buffer (window-list nil 'nomini))))
+  (set-frame-parameter nil 'buried-buffer-list nil))
+
+(defun erwm-utils--tab-opened (_tab)
+  "Start a new tab clean when it keeps to its own buffers.
+A frame's first tab, which `tab-bar-tabs' makes on first use, keeps its buffers."
+  (when (and (cdr (frame-parameter nil 'tabs))
+             (erwm-utils--tab-focused-p))
+    (erwm-utils-tab-focus-reset)))
+
+;;;###autoload
+(defun erwm-utils-tab-take-buffer (buffer)
+  "Switch to BUFFER from any tab, so that it joins the current tab."
+  (interactive (list (let ((read-buffer-function
+                            (if erwm-utils-tab-focus-mode
+                                erwm-utils--read-buffer-function
+                              read-buffer-function)))
+                       (read-buffer "Take buffer: " nil t))))
+  (switch-to-buffer buffer))
+
 (defvar-local erwm-utils--edit-field nil
   "The text field this buffer edits, from `erwm-read-text-field'.")
 
