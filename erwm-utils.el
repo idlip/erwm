@@ -354,6 +354,10 @@ With the Org agenda: (or \"\\\\*scratch\\\\*\" (derived-mode . org-agenda-mode))
       (memq buffer (frame-parameter nil 'buried-buffer-list))
       (get-buffer-window buffer)))
 
+(defun erwm-utils-tab-buffer-list ()
+  "Return the buffers of the current tab, recent first, for Consult."
+  (seq-filter #'erwm-utils-tab-buffer-p (buffer-list (selected-frame))))
+
 (defun erwm-utils--read-buffer (prompt &optional default require-match predicate)
   "Read a buffer of the current tab, as `read-buffer' reads with PROMPT.
 DEFAULT, REQUIRE-MATCH and PREDICATE are those of `read-buffer'."

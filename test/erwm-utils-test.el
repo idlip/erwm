@@ -451,6 +451,15 @@ The tab's buffer list and the mode come back as they were."
        (should (buffer-match-p default (get-buffer-create "*scratch*")))
        (should-not (buffer-match-p default inside))))))
 
+(ert-deftest erwm-utils-test-tab-buffer-list-follows-the-mode ()
+  "All buffers with the mode off; with it on, the tab's buffers, recent first."
+  (erwm-utils-test--with-tab
+   (lambda (inside outside)
+     (should (memq outside (erwm-utils-tab-buffer-list)))
+     (erwm-utils-tab-focus-mode 1)
+     (should (eq (car (erwm-utils-tab-buffer-list)) inside))
+     (should-not (memq outside (erwm-utils-tab-buffer-list))))))
+
 (ert-deftest erwm-utils-test-tab-focus-new-tab-starts-clean ()
   "A new focused tab knows only what it shows; the old tab keeps its buffers."
   (erwm-utils-test--with-tab
