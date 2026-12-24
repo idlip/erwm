@@ -440,7 +440,16 @@ The tab's buffer list and the mode come back as they were."
        (display-buffer outside '(display-buffer-pop-up-window))
        (should (erwm-utils-tab-buffer-p outside)))
      (set-frame-parameter nil 'buried-buffer-list (list outside))
-     (should (erwm-utils-tab-buffer-p outside)))))
+     (should (erwm-utils-tab-buffer-p outside))
+     (erwm-utils-tab-focus-reset)
+     (should-not (erwm-utils-tab-buffer-p outside))
+     (let ((erwm-utils-tab-focus-buffers
+            (concat "\\`" (regexp-quote (buffer-name outside)) "\\'")))
+       (should (erwm-utils-tab-buffer-p outside))
+       (should-not (erwm-utils-tab-buffer-p inside)))
+     (let ((default (eval (car (get 'erwm-utils-tab-focus-buffers 'standard-value)))))
+       (should (buffer-match-p default (get-buffer-create "*scratch*")))
+       (should-not (buffer-match-p default inside))))))
 
 (ert-deftest erwm-utils-test-tab-focus-new-tab-starts-clean ()
   "A new focused tab knows only what it shows; the old tab keeps its buffers."

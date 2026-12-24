@@ -300,6 +300,13 @@ Nil keeps only the tabs turned on with `erwm-utils-tab-focus-toggle'."
   :group 'erwm
   :package-version '(erwm . "0.2.0"))
 
+(defcustom erwm-utils-tab-focus-buffers (rx bos "*scratch*" eos)
+  "Buffers that belong to every tab, a `buffer-match-p' condition.
+With the Org agenda: (or \"\\\\*scratch\\\\*\" (derived-mode . org-agenda-mode))."
+  :type 'buffer-predicate
+  :group 'erwm
+  :package-version '(erwm . "0.2.0"))
+
 (defvar erwm-utils--read-buffer-function nil
   "The `read-buffer-function' that `erwm-utils-tab-focus-mode' wraps.")
 
@@ -341,6 +348,7 @@ Nil keeps only the tabs turned on with `erwm-utils-tab-focus-toggle'."
 (defun erwm-utils-tab-buffer-p (buffer)
   "Return non-nil when BUFFER belongs to the current tab, or the tab has no focus."
   (or (not (erwm-utils--tab-focused-p))
+      (buffer-match-p erwm-utils-tab-focus-buffers buffer)
       (memq buffer (frame-parameter nil 'buffer-list))
       (memq buffer (frame-parameter nil 'buried-buffer-list))
       (get-buffer-window buffer)))
