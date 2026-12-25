@@ -293,13 +293,6 @@ app id of a command to `erwm-floating-apps' so that the app floats."
            (user-error "erwm-utils: The scratchpad needs %s" make))
           (t (erwm-utils-run make)))))
 
-(defcustom erwm-utils-tab-focus-all t
-  "Non-nil makes `erwm-utils-tab-focus-mode' keep every tab to its buffers.
-Nil keeps only the tabs turned on with `erwm-utils-tab-focus-toggle'."
-  :type 'boolean
-  :group 'erwm
-  :package-version '(erwm . "0.2.0"))
-
 (defcustom erwm-utils-tab-focus-buffers (rx bos "*scratch*" eos)
   "Buffers that belong to every tab, a `buffer-match-p' condition.
 With the Org agenda: (or \"\\\\*scratch\\\\*\" (derived-mode . org-agenda-mode))."
@@ -343,8 +336,7 @@ With the Org agenda: (or \"\\\\*scratch\\\\*\" (derived-mode . org-agenda-mode))
 (defun erwm-utils--tab-focused-p ()
   "Return non-nil when the current tab keeps to its own buffers."
   (and erwm-utils-tab-focus-mode
-       (alist-get 'erwm-focus (cdr (assq 'current-tab (tab-bar-tabs)))
-                  erwm-utils-tab-focus-all)))
+       (alist-get 'erwm-focus (cdr (assq 'current-tab (tab-bar-tabs))) t)))
 
 (defun erwm-utils-tab-buffer-p (buffer)
   "Return non-nil when BUFFER belongs to the current tab, or the tab has no focus."
@@ -391,10 +383,9 @@ DEFAULT, REQUIRE-MATCH and PREDICATE are those of `read-buffer'."
   (set-frame-parameter nil 'buried-buffer-list nil))
 
 (defun erwm-utils--tab-opened (_tab)
-  "Start a new tab clean when it keeps to its own buffers.
+  "Start a new tab clean.
 A frame's first tab, which `tab-bar-tabs' makes on first use, keeps its buffers."
-  (when (and (cdr (frame-parameter nil 'tabs))
-             (erwm-utils--tab-focused-p))
+  (when (cdr (frame-parameter nil 'tabs))
     (erwm-utils-tab-focus-reset)))
 
 (defun erwm-utils--read-any-buffer (prompt &optional predicate)

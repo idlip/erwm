@@ -497,7 +497,7 @@ Tab focus: with every app a buffer, the buffer list grows fast. =erwm-utils-tab-
 | =C-x t c= | =erwm-utils-tab-focus-reset=  | start this tab clean, with only the buffers it shows |
 | =C-x t g= | =erwm-utils-tab-goto-buffer=  | goto a buffer thats in another tab in focus mode     |
 
-=C-x <left>= and =C-x <right>= (=previous-buffer=, =next-buffer=) stay in the tab. =erwm-utils-tab-focus-all= nil focuses only the tabs turned on with =C-x t F=. Send buffers to a tab when they open with =display-buffer-in-tab=, and give =consult-buffer= the same list:
+=C-x <left>= and =C-x <right>= (=previous-buffer=, =next-buffer=) stay in the tab. Send buffers to a tab when they open with =display-buffer-in-tab=, and give =consult-buffer= the same list:
 
 #+begin_src emacs-lisp
 (erwm-utils-tab-focus-mode 1)

@@ -470,27 +470,26 @@ The tab's buffer list and the mode come back as they were."
        (should-not (erwm-utils-tab-buffer-p inside))
        (should (erwm-utils-tab-buffer-p (window-buffer)))
        (tab-bar-select-tab 1)
-       (should (erwm-utils-tab-buffer-p inside))
-       (let ((erwm-utils-tab-focus-all nil))
-         (tab-bar-new-tab)
-         (should (memq inside (frame-parameter nil 'buffer-list))))))))
+       (should (erwm-utils-tab-buffer-p inside))))))
 
 (ert-deftest erwm-utils-test-tab-focus-toggle-works-on-one-tab ()
-  "With focus off for all tabs, the toggle turns it on and off for this tab."
+  "The toggle turns focus off and on for this tab, and the choice stays."
   (erwm-utils-test--with-tab
    (lambda (inside outside)
-     (let ((erwm-utils-tab-focus-all nil)
-           (inhibit-message t))
+     (let ((inhibit-message t))
        (set-frame-parameter nil 'buried-buffer-list (list outside))
        (erwm-utils-tab-focus-toggle)
        (should erwm-utils-tab-focus-mode)
        (should-not (erwm-utils-tab-buffer-p outside))
-       (should-not (erwm-utils-tab-buffer-p inside))
-       (should (equal (frame-parameter nil 'buffer-list) (list (window-buffer))))
        (erwm-utils-tab-focus-toggle)
        (should (erwm-utils-tab-buffer-p outside))
+       (erwm-utils-tab-focus-mode -1)
        (erwm-utils-tab-focus-mode 1)
-       (should (erwm-utils-tab-buffer-p outside))))))
+       (should (erwm-utils-tab-buffer-p outside))
+       (erwm-utils-tab-focus-toggle)
+       (should-not (erwm-utils-tab-buffer-p outside))
+       (should-not (erwm-utils-tab-buffer-p inside))
+       (should (equal (frame-parameter nil 'buffer-list) (list (window-buffer))))))))
 
 (ert-deftest erwm-utils-test-tab-focus-mode-scopes-reading-and-comes-back ()
   "The mode offers only the tab's buffers, keeps one wrap, and undoes itself."
