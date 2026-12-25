@@ -293,6 +293,12 @@ app id of a command to `erwm-floating-apps' so that the app floats."
            (user-error "erwm-utils: The scratchpad needs %s" make))
           (t (erwm-utils-run make)))))
 
+;;;; Tab focus
+;; mode off          [1: all] [2: all] [3: all]
+;; mode on           [1: own] [2: own] [3: own]
+;; C-x t F in tab 1  [1: all] [2: own] [3: own]
+;; A tab owns the buffers selected or shown in it, and *scratch*.
+
 (defcustom erwm-utils-tab-focus-buffers (rx bos "*scratch*" eos)
   "Buffers that belong to every tab, a `buffer-match-p' condition.
 With the Org agenda: (or \"\\\\*scratch\\\\*\" (derived-mode . org-agenda-mode))."

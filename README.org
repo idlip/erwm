@@ -488,7 +488,27 @@ A terminal as the scratchpad: give it an app id, and add that id to =erwm-floati
         erwm-utils-scratchpad-function "foot --app-id=scratchpad")
 #+end_src
 
-Tab focus: with every app a buffer, the buffer list grows fast. =erwm-utils-tab-focus-mode= keeps each tab to its own buffers: those selected or buried in it, and those it shows. A new tab starts with only the buffer it shows. While the mode is on:
+Tab focus: every app is a buffer, so the buffer list grows fast. =erwm-utils-tab-focus-mode= lets each tab list only its own buffers in =C-x b=, =C-x <left>= and =C-x <right>=.
+
+#+begin_example
+mode off          [1: all] [2: all] [3: all]   every tab lists every buffer
+mode on           [1: own] [2: own] [3: own]   each tab lists only its own buffers
+C-x t F in tab 1  [1: all] [2: own] [3: own]   tab 1 lists every buffer again
+C-x t F in tab 1  [1: own] [2: own] [3: own]   tab 1 is focused again
+#+end_example
+
+A tab's own buffers are the buffers you switched to in it, the buffers it shows, and =*scratch*=, which every tab has (=erwm-utils-tab-focus-buffers=). A new tab starts with only the buffer it shows.
+
+A day with three tabs:
+1. Put =(erwm-utils-tab-focus-mode 1)= in your config.
+2. Tab 1 is for everything: press =C-x t F= there once.
+3. Tab 2 is for the web: start the browser there, and =C-x b= lists only the browser and =*scratch*=.
+4. Tab 3 is for terminals: start foot there, and it stays out of tab 2's list.
+5. You need tab 3's terminal in tab 2: =C-x t a= takes it, and now it belongs to both tabs.
+6. You forget where a buffer is: =C-x t g= goes to the tab that shows it.
+7. Tab 2 got cluttered: =C-x t c= starts it clean.
+
+Keys while the mode is on:
 
 | Key     | Command                     | Does                                                 |
 |---------+-----------------------------+------------------------------------------------------|
