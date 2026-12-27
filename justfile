@@ -25,9 +25,17 @@ refs-update:
     for repo in docs/refs/*/; do git -C "$repo" pull --ff-only; done
 
 # Hands-on run of docs/try.el in a nested river; output in docs/run.log.
-try:
+try river="river":
     test -n "$WAYLAND_DISPLAY"
-    timeout 1800 river -no-xwayland -c 'emacs -Q -L . -l docs/try.el; kill $PPID' 2>&1 | tee docs/run.log
+    timeout 1800 {{river}} -no-xwayland -c 'emacs -Q -L . -l docs/try.el; kill $PPID' 2>&1 | tee docs/run.log
+
+# Build river with river-scenefx.patch (blur) into result-river-scenefx.
+river-scenefx:
+    nix-build -E 'with import <nixpkgs> { }; callPackage ./river-scenefx.nix { }' -o result-river-scenefx
+
+# Hands-on run of docs/try.el on the river-scenefx build.
+try-scenefx: river-scenefx
+    just try ./result-river-scenefx/bin/river
 
 # Run the ERT tests; a .elc older than its .el is not loaded.
 test:
