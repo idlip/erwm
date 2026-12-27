@@ -28,7 +28,7 @@ erwm is small, opinionated and complete out of the box. With no configuration it
 
 - Start: [[#demo][Demo]], [[#quick-try][Quick try]], [[#requirements][Requirements]], [[#suggested-setup][Suggested setup]], [[#installation][Installation]], [[#system-setup][System setup]], [[#starting-a-session][Starting a session]], [[#example-configuration][Example configuration]]
 - Daily use: [[#frames-and-monitors][Frames and monitors]], [[#app-buffers][App buffers]], [[#focus][Focus]], [[#keys][Keys]], [[#placing-apps][Placing apps]], [[#floating-apps][Floating apps]], [[#fullscreen-and-zoom][Fullscreen and zoom]], [[#workspaces][Workspaces]], [[#quitting-and-restarting][Quitting and restarting]]
-- The desktop: [[#monitor-scale][Monitor scale]], [[#input-devices][Input devices]], [[#clipboard][Clipboard]], [[#session-setup][Session setup]], [[#screen-sharing][Screen sharing]], [[#file-chooser][File chooser]], [[#panels-launchers-and-lock-screens][Panels, launchers and lock screens]], [[#title-bars][Title bars]]
+- The desktop: [[#monitor-scale][Monitor scale]], [[#input-devices][Input devices]], [[#clipboard][Clipboard]], [[#session-setup][Session setup]], [[#screen-sharing][Screen sharing]], [[#file-chooser][File chooser]], [[#panels-launchers-and-lock-screens][Panels, launchers and lock screens]], [[#title-bars][Title bars]], [[#blur][Blur]]
 - More: [[#desktop-batteries-erwm-utils][Desktop batteries (erwm-utils)]], [[#extending-erwm][Extending erwm]], [[#faq][FAQ]], [[#known-limits-yagni][Known limits]], [[#design][Design]]
 - Reference: [[#options][Options]], [[#commands-and-functions][Commands and functions]], [[#changelog][Changelog]]
 
@@ -453,6 +453,35 @@ Programs that use the layer shell protocol work. Tested: noctalia, waybar, fuzze
 
 erwm asks each new app to draw no title bar or border of its own, so an app shows only its content. =erwm-app-decorations= non-nil lets apps decorate themselves; it applies to windows that open later. An app that can only decorate itself keeps its decorations.
 
+* Blur
+
+Emacs can blur what shows through a translucent frame. The frame asks the compositor with two frame parameters, and erwm sends nothing:
+
+#+begin_src emacs-lisp
+(add-to-list 'default-frame-alist '(alpha-background . 85))
+(add-to-list 'default-frame-alist '(blur-background . t))
+#+end_src
+
+=blur-background= needs Emacs built with pwayl. It uses the ext-background-effect-v1 protocol. Plain river does not speak that protocol, so on river the frame stays translucent without blur.
+
+=river-scenefx.patch= in this repository adds the protocol to river master and draws river with SceneFX, which can blur. Build it with =river-scenefx.nix= on a nixpkgs with river 0.5.2 and Zig 0.17.1 (nixpkgs-unstable):
+
+#+begin_src sh
+nix-build -E 'with import <nixpkgs> { }; callPackage ./river-scenefx.nix { }'
+#+end_src
+
+In a NixOS flake, take erwm as an input and install the patched river in place of =pkgs.river=:
+
+#+begin_src nix
+# flake.nix
+inputs.erwm = { url = "github:idlip/erwm"; flake = false; };
+
+# a NixOS module
+environment.systemPackages = [ (pkgs.callPackage "${inputs.erwm}/river-scenefx.nix" { }) ];
+#+end_src
+
+The patch is not part of river. Report its problems to erwm, never to river.
+
 * Desktop batteries (erwm-utils)
 
 =erwm-utils.el= holds small commands that a desktop needs every day, made the Emacs way. It uses only erwm's public functions and Emacs built-ins, so it also shows how to extend erwm. Loading it changes nothing and binds no keys; the default keys and autoloads load it when a command first runs. A command that needs an outside program checks for it when it runs and says what is missing.
@@ -653,6 +682,7 @@ Functions for configuration: =erwm-app-match= (a =display-buffer-alist= conditio
 
 - Default keys in =erwm-mode-map=, after i3 and sway, on Emacs commands.
 - =C-x C-c= asks before it ends the session.
+- Blur behind translucent frames on a river built with =river-scenefx.patch= (=blur-background= and =alpha-background=).
 - Frames made by the user or a package (=C-x 5 2=, =emacsclient -c=, ediff) float and show.
 - =erwm-app-id= and =erwm-app-title=; =erwm-app-mode-hook= sees the app.
 - =erwm-utils-run=, =erwm-utils-command= and =erwm-utils-terminal=.
