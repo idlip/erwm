@@ -2,6 +2,8 @@ river-scenefx.patch: river drawn with SceneFX, with ext-background-effect-v1.
 
 Emacs asks for blur behind a translucent frame with the blur-background frame parameter, over the ext-background-effect-v1 protocol. Plain river has neither the protocol nor a renderer that blurs. This patch adds both. Only the root surface of a window or a layer surface gets blur.
 
+The blur shows the wallpaper (the background layer), blurred once per output, not the windows in between (niri calls this xray). In erwm every app sits on a translucent Emacs frame, so a live blur of what is behind would show mostly that frame.
+
 Base: river master 606390d (0.6.0-dev, https://codeberg.org/river/river).
 Needs: scenefx-0.5, wlroots-0.20, Zig 0.17.1. Build recipe: river-scenefx.nix.
 License: GPL-3.0-only, as river.
@@ -11,6 +13,7 @@ Assisted-by: Claude:claude-opus-5-5
 Credits (ideas, no code copied as is):
 - river-fx by Carlos Prieto Ortiz (https://github.com/prietus/river-fx, d03e295): the SceneFX renderer swap and link order, one blur node under the window surfaces.
 - labwc-blur (https://github.com/grigio/labwc, branch ext-background-effect, 0cb14d0) and umbriel (https://github.com/noctalia-dev/umbriel, 19e814c): the surface addon and the double-buffered blur region.
+- mango (https://github.com/mangowm/mango, fbb780e) and niri (https://github.com/YaLTeR/niri): the wallpaper blur per output that every blur node shows (SceneFX optimized blur, niri xray).
 
 diff --git a/build.zig b/build.zig
 index 6da8756..5b0f246 100644
@@ -43,10 +46,10 @@ index 6da8756..5b0f246 100644
          river.root_module.linkSystemLibrary("pixman-1", .{});
 diff --git a/river/BackgroundEffect.zig b/river/BackgroundEffect.zig
 new file mode 100644
-index 0000000..9b4caae
+index 0000000..e90be7a
 --- /dev/null
 +++ b/river/BackgroundEffect.zig
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,214 @@
 +// SPDX-FileCopyrightText: © 2026 Dilip | Zororg
 +// SPDX-License-Identifier: GPL-3.0-only
 +
@@ -85,25 +88,18 @@ index 0000000..9b4caae
 +}
 +
 +/// The blur box in surface coordinates, cut to the surface, or null when
-+/// the surface asks for no blur.
++/// the surface asks for no blur. The region is cut before any subtraction:
++/// a client may send extents whose width overflows an i32.
 +pub fn blurBox(surface: *wlr.Surface) ?wlr.Box {
 +    const blur_surface = BlurSurface.fromSurface(surface) orelse return null;
 +    if (!blur_surface.current.notEmpty()) return null;
 +    const extents = blur_surface.current.extents;
-+    var box: wlr.Box = .{
-+        .x = extents.x1,
-+        .y = extents.y1,
-+        .width = extents.x2 - extents.x1,
-+        .height = extents.y2 - extents.y1,
-+    };
-+    const surface_box: wlr.Box = .{
-+        .x = 0,
-+        .y = 0,
-+        .width = surface.current.width,
-+        .height = surface.current.height,
-+    };
-+    if (!box.intersection(&box, &surface_box)) return null;
-+    return box;
++    const x1 = @max(extents.x1, 0);
++    const y1 = @max(extents.y1, 0);
++    const x2 = @min(extents.x2, surface.current.width);
++    const y2 = @min(extents.y2, surface.current.height);
++    if (x2 <= x1 or y2 <= y1) return null;
++    return .{ .x = x1, .y = y1, .width = x2 - x1, .height = y2 - y1 };
 +}
 +
 +fn bind(client: *wl.Client, _: *BackgroundEffect, version: u32, id: u32) void {
@@ -269,7 +265,7 @@ index 0000000..9b4caae
 +
 +extern fn wlr_region_from_resource(resource: *wl.Region) *pixman.Region32;
 diff --git a/river/LayerSurface.zig b/river/LayerSurface.zig
-index 8f97bd4..0fd5aa3 100644
+index 8f97bd4..104a280 100644
 --- a/river/LayerSurface.zig
 +++ b/river/LayerSurface.zig
 @@ -12,10 +12,12 @@ const zwlr = @import("wayland").server.zwlr;
@@ -295,7 +291,29 @@ index 8f97bd4..0fd5aa3 100644
  
  destroy: wl.Listener(*wlr.LayerSurfaceV1) = wl.Listener(*wlr.LayerSurfaceV1).init(handleDestroy),
  map: wl.Listener(void) = wl.Listener(void).init(handleMap),
-@@ -170,6 +175,27 @@ fn handleCommit(listener: *wl.Listener(*wlr.Surface), _: *wlr.Surface) void {
+@@ -140,6 +145,7 @@ fn handleUnmap(listener: *wl.Listener(void)) void {
+ 
+     // Beware: it is possible for arrange() to destroy this LayerSurface!
+     const output: *Output = @ptrCast(@alignCast(layer_surface.wlr_layer_surface.output.?.data));
++    if (layer_surface.wlr_layer_surface.current.layer == .background) output.markWallpaperBlurDirty();
+     output.layer_shell.arrange();
+     server.layer_shell.checkExclusiveFocus();
+     server.wm.dirtyWindowing();
+@@ -151,6 +157,13 @@ fn handleCommit(listener: *wl.Listener(*wlr.Surface), _: *wlr.Surface) void {
+ 
+     assert(wlr_layer_surface.output != null);
+ 
++    // A new wallpaper, or a surface leaving the background layer, changes
++    // what the wallpaper blur shows (mango marks it dirty the same way).
++    if (wlr_layer_surface.current.layer == .background or wlr_layer_surface.current.committed.layer) {
++        const wallpaper_output: *Output = @ptrCast(@alignCast(wlr_layer_surface.output.?.data));
++        wallpaper_output.markWallpaperBlurDirty();
++    }
++
+     if (wlr_layer_surface.initial_commit) layer_surface.configurable = true;
+ 
+     // If the layer was changed, move the LayerSurface to the proper tree.
+@@ -170,6 +183,28 @@ fn handleCommit(listener: *wl.Listener(*wlr.Surface), _: *wlr.Surface) void {
      }
  }
  
@@ -312,6 +330,7 @@ index 8f97bd4..0fd5aa3 100644
 +            return;
 +        };
 +        created.node.lowerToBottom();
++        created.setOnlyBlurBottomLayer(true);
 +        layer_surface.blur = created;
 +        break :create created;
 +    };
@@ -323,8 +342,140 @@ index 8f97bd4..0fd5aa3 100644
  fn handleNewPopup(listener: *wl.Listener(*wlr.XdgPopup), wlr_xdg_popup: *wlr.XdgPopup) void {
      const layer_surface: *LayerSurface = @fieldParentPtr("new_popup", listener);
  
+diff --git a/river/Output.zig b/river/Output.zig
+index 48eea8f..90778af 100644
+--- a/river/Output.zig
++++ b/river/Output.zig
+@@ -23,6 +23,7 @@ const LayerShellOutput = @import("LayerShellOutput.zig");
+ const LockSurface = @import("LockSurface.zig");
+ const SceneNodeData = @import("SceneNodeData.zig");
+ const Window = @import("Window.zig");
++const scenefx = @import("scenefx.zig");
+ 
+ const log = std.log.scoped(.output);
+ 
+@@ -147,6 +148,10 @@ ref: Ref,
+ /// Set to null when the wlr_output is destroyed.
+ wlr_output: ?*wlr.Output,
+ scene_output: ?*wlr.SceneOutput,
++/// The wallpaper, blurred once, that blur nodes on this output show: a
++/// window's blur then shows the wallpaper, not the windows under it (niri's
++/// xray, mango's blur_optimized). Null once the wlr_output is destroyed.
++wallpaper_blur: ?*scenefx.SceneOptimizedBlur,
+ /// Retry failed commit after a short delay in milliseconds, with exponential backoff.
+ /// A value of 0 indicates that the last commit succeeded.
+ commit_retry_delay: u31 = 0,
+@@ -229,10 +234,14 @@ pub fn create(wlr_output: *wlr.Output) !void {
+         .auto_layout = true,
+         .capture_session_count = 0,
+     };
++    const wallpaper_blur = try scenefx.SceneOptimizedBlur.create(server.scene.wallpaper_blur, 0, 0);
++    errdefer wallpaper_blur.node.destroy();
++
+     output.* = .{
+         .ref = .{ .key = key },
+         .wlr_output = wlr_output,
+         .scene_output = null,
++        .wallpaper_blur = wallpaper_blur,
+         .commit_retry_timer = commit_retry_timer,
+         .scheduled = initial,
+         .sent = initial,
+@@ -278,6 +287,31 @@ pub fn create(wlr_output: *wlr.Output) !void {
+     server.wm.dirtyWindowing();
+ }
+ 
++/// Keep the wallpaper blur on the output's box. SceneFX blurs again on a new
++/// size by itself; a move, or enabling it again, needs it marked dirty here
++/// (umbriel does the same). SceneFX skips marking a disabled node.
++pub fn syncWallpaperBlur(output: *Output) void {
++    const blur = output.wallpaper_blur orelse return;
++    const box = output.sent.box();
++    if (!blur.node.enabled or blur.node.x != box.x or blur.node.y != box.y) {
++        blur.node.setEnabled(true);
++        blur.node.setPosition(box.x, box.y);
++        blur.markDirty();
++    }
++    blur.setSize(box.width, box.height);
++}
++
++/// Hide the wallpaper blur of a hard-disabled output, so it never draws into
++/// another output that takes its place in the layout.
++pub fn hideWallpaperBlur(output: *Output) void {
++    if (output.wallpaper_blur) |blur| blur.node.setEnabled(false);
++}
++
++/// Blur the wallpaper again, after a background layer surface changed.
++pub fn markWallpaperBlurDirty(output: *Output) void {
++    if (output.wallpaper_blur) |blur| blur.markDirty();
++}
++
+ fn destroy(output: *Output) void {
+     assert(output.wlr_output == null);
+     output.link_sent.remove();
+@@ -305,6 +339,8 @@ fn handleWlrOutputDestroy(listener: *wl.Listener(*wlr.Output), wlr_output: *wlr.
+     // This is part of a workaround for an upstream wlroots bug where certain valid
+     // destroy orderings result in assertion failure.
+     // TODO(wlroots) https://gitlab.freedesktop.org/wlroots/wlroots/-/work_items/4096
++    output.wallpaper_blur.?.node.destroy();
++    output.wallpaper_blur = null;
+     output.scene_output.?.destroy();
+     server.om.output_layout.remove(wlr_output);
+ 
+diff --git a/river/OutputManager.zig b/river/OutputManager.zig
+index 8d41c60..2baf2b8 100644
+--- a/river/OutputManager.zig
++++ b/river/OutputManager.zig
+@@ -260,6 +260,7 @@ pub fn commitOutputState(om: *OutputManager) void {
+             switch (output.sent.state) {
+                 .enabled, .disabled_soft => {
+                     output.scene_output.?.setPosition(output.sent.x, output.sent.y);
++                    output.syncWallpaperBlur();
+                     _ = om.output_layout.add(wlr_output, output.sent.x, output.sent.y) catch {
+                         log.err("out of memory", .{});
+                         continue; // Try again next time
+@@ -270,6 +271,7 @@ pub fn commitOutputState(om: *OutputManager) void {
+                 },
+                 .disabled_hard => {
+                     om.output_layout.remove(wlr_output);
++                    output.hideWallpaperBlur();
+                 },
+                 .destroying => unreachable,
+             }
+diff --git a/river/Scene.zig b/river/Scene.zig
+index 5a144bf..767c169 100644
+--- a/river/Scene.zig
++++ b/river/Scene.zig
+@@ -27,6 +27,11 @@ normal_tree: *wlr.SceneTree,
+ /// Direct child of interactive_tree, enabled when the session is locked
+ locked_tree: *wlr.SceneTree,
+ 
++/// Direct child of normal_tree, right above the background layer: one
++/// scenefx.SceneOptimizedBlur per output, blurring the wallpaper (see
++/// Output.wallpaper_blur).
++wallpaper_blur: *wlr.SceneTree,
++
+ /// All direct children of the normal_tree scene node
+ layers: struct {
+     /// Background layer shell layer
+@@ -72,6 +77,7 @@ pub fn init(scene: *Scene) !void {
+         .hidden_tree = hidden_tree,
+         .normal_tree = normal_tree,
+         .locked_tree = locked_tree,
++        .wallpaper_blur = undefined,
+         .layers = .{
+             .background = try normal_tree.createSceneTree(),
+             .bottom = try normal_tree.createSceneTree(),
+@@ -83,6 +89,8 @@ pub fn init(scene: *Scene) !void {
+             .override_redirect = if (build_options.xwayland) try normal_tree.createSceneTree(),
+         },
+     };
++    scene.wallpaper_blur = try normal_tree.createSceneTree();
++    scene.wallpaper_blur.node.placeAbove(&scene.layers.background.node);
+ }
+ 
+ pub const AtResult = struct {
 diff --git a/river/Server.zig b/river/Server.zig
-index 9d4dc6d..7dcb563 100644
+index 9d4dc6d..9a29be0 100644
 --- a/river/Server.zig
 +++ b/river/Server.zig
 @@ -15,6 +15,7 @@ const wp = wayland.server.wp;
@@ -393,8 +544,17 @@ index 9d4dc6d..7dcb563 100644
      errdefer new_renderer.destroy();
  
      const new_allocator = try wlr.Allocator.autocreate(server.backend, new_renderer);
+@@ -478,6 +484,8 @@ fn gpuResetRecover(server: *Server) !void {
+                 // renderer, allocator, and backend should have prevented creating
+                 // the output in the first place.
+                 _ = wlr_output.initRender(new_allocator, new_renderer);
++                // The old renderer takes the blurred wallpaper with it.
++                output.markWallpaperBlurDirty();
+             }
+         }
+     }
 diff --git a/river/Window.zig b/river/Window.zig
-index 84795a1..23a539c 100644
+index 84795a1..35ef102 100644
 --- a/river/Window.zig
 +++ b/river/Window.zig
 @@ -17,6 +17,7 @@ const SlotMap = @import("slotmap").SlotMap;
@@ -436,7 +596,7 @@ index 84795a1..23a539c 100644
              return;
          }
      } else if (!a.empty()) {
-@@ -1182,6 +1193,47 @@ fn applySurfaceClip(window: *Window, a: *const wlr.Box, b: *const wlr.Box) void
+@@ -1182,6 +1193,48 @@ fn applySurfaceClip(window: *Window, a: *const wlr.Box, b: *const wlr.Box) void
      if (!window.surfaces.tree.children.empty()) {
          window.surfaces.tree.node.subsurfaceTreeSetClip(&surface_clip);
      }
@@ -458,6 +618,7 @@ index 84795a1..23a539c 100644
 +            return;
 +        };
 +        created.node.placeBelow(&window.surfaces.tree.node);
++        created.setOnlyBlurBottomLayer(true);
 +        window.blur = created;
 +        break :create created;
 +    };
@@ -486,10 +647,10 @@ index 84795a1..23a539c 100644
  /// Returns null if the window is currently being destroyed and no longer has
 diff --git a/river/scenefx.zig b/river/scenefx.zig
 new file mode 100644
-index 0000000..285f3bf
+index 0000000..30bd5cf
 --- /dev/null
 +++ b/river/scenefx.zig
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,52 @@
 +// SPDX-FileCopyrightText: © 2026 Dilip | Zororg
 +// SPDX-License-Identifier: GPL-3.0-only
 +
@@ -518,4 +679,27 @@ index 0000000..285f3bf
 +
 +    extern fn wlr_scene_blur_set_size(blur: *SceneBlur, width: c_int, height: c_int) void;
 +    pub const setSize = wlr_scene_blur_set_size;
++
++    extern fn wlr_scene_blur_set_should_only_blur_bottom_layer(blur: *SceneBlur, only: bool) void;
++    /// Show the output's SceneOptimizedBlur instead of blurring what is
++    /// behind the node now, so windows in between do not dim the blur.
++    pub const setOnlyBlurBottomLayer = wlr_scene_blur_set_should_only_blur_bottom_layer;
++};
++
++/// Blurs what is drawn under it once, into a texture that blur nodes set to
++/// only blur the bottom layer show. SceneFX keeps that texture per output.
++pub const SceneOptimizedBlur = extern struct {
++    node: wlr.SceneNode,
++
++    extern fn wlr_scene_optimized_blur_create(parent: *wlr.SceneTree, width: c_int, height: c_int) ?*SceneOptimizedBlur;
++    pub fn create(parent: *wlr.SceneTree, width: c_int, height: c_int) error{OutOfMemory}!*SceneOptimizedBlur {
++        return wlr_scene_optimized_blur_create(parent, width, height) orelse error.OutOfMemory;
++    }
++
++    extern fn wlr_scene_optimized_blur_set_size(blur: *SceneOptimizedBlur, width: c_int, height: c_int) void;
++    /// Marks the blur dirty when the size changes.
++    pub const setSize = wlr_scene_optimized_blur_set_size;
++
++    extern fn wlr_scene_optimized_blur_mark_dirty(blur: *SceneOptimizedBlur) void;
++    pub const markDirty = wlr_scene_optimized_blur_mark_dirty;
 +};
