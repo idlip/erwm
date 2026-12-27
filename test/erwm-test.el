@@ -1169,6 +1169,86 @@ return at the end."
        (accept-process-output nil 0.1)
        (should (equal (funcall deleted) expected))))))
 
+;;; Workspaces
+
+(ert-deftest erwm-test-workspaces-follow-tabs ()
+  "Each tab is a workspace, and erwm sends only what changed.
+A new workspace gets its name, its tab number as coordinates and the
+activate capability.  A removed tab destroys the last workspace."
+  (erwm-test--with-fake-compositor
+   (lambda (connection compositor)
+     (let ((output (erwm--output-create :id #xff000002)))
+       (setf (erwm--connection-workspace-manager connection)
+             (erwm--send connection 2 'bind 14 "river_workspace_manager_v1" 1))
+       (erwm--sync-workspaces connection output '(("a" t) ("b" nil)))
+       (pcase-let ((group (erwm--output-workspace-group output))
+                   (`((,first . ,_) (,second . ,_))
+                    (erwm--output-workspaces output)))
+         (erwm--sync-workspaces connection output '(("a" t) ("c" nil)))
+         (erwm--sync-workspaces connection output '(("a" nil) ("c" t)))
+         (erwm--sync-workspaces connection output '(("a" t)))
+         (cl-flet ((sent (id interface request)
+                     (erwm-test--request-arguments compositor id interface
+                                                   request)))
+           (erwm-test--wait
+            (lambda () (= 3 (length (sent first 'river-workspace-v1
+                                          'set-state)))))
+           (should (equal (sent group 'river-workspace-group-v1 'output-add)
+                          '((#xff000002))))
+           (should (equal (sent group 'river-workspace-group-v1
+                                'create-workspace)
+                          `((,first nil "a" 1) (,second nil "b" 1))))
+           (should (equal (sent first 'river-workspace-v1 'set-coordinates)
+                          (list (list (unibyte-string 1 0 0 0)))))
+           (should (equal (sent second 'river-workspace-v1 'set-coordinates)
+                          (list (list (unibyte-string 2 0 0 0)))))
+           (should-not (sent first 'river-workspace-v1 'set-name))
+           (should (equal (sent first 'river-workspace-v1 'set-state)
+                          '((1) (0) (1))))
+           (should (equal (sent second 'river-workspace-v1 'set-name)
+                          '(("c"))))
+           (should (equal (sent second 'river-workspace-v1 'set-state)
+                          '((1))))
+           (should (equal (sent second 'river-workspace-v1 'destroy)
+                          '(nil)))
+           (should (equal (mapcar #'car (erwm--output-workspaces output))
+                          (list first)))))))))
+
+(ert-deftest erwm-test-workspace-activate-selects-the-tab ()
+  "A click on a workspace in a bar selects that tab of the output's frame."
+  (erwm-test--with-fake-compositor
+   (lambda (connection compositor)
+     (let ((output (erwm--output-create
+                    :id #xff000002
+                    :window (erwm--window-create :frame (selected-frame)))))
+       (erwm-test--manager connection)
+       (setf (erwm--connection-workspace-manager connection)
+             (erwm--send connection 2 'bind 14 "river_workspace_manager_v1" 1))
+       (puthash #xff000002 output (erwm--connection-outputs connection))
+       (unwind-protect
+           (progn
+             (tab-bar-new-tab)
+             (tab-bar-select-tab 1)
+             (erwm--manage-workspaces connection)
+             (should (= 2 (length (erwm--output-workspaces output))))
+             (erwm-test--send-event
+              compositor (car (nth 1 (erwm--output-workspaces output)))
+              'river-workspace-v1 'activate-requested)
+             (erwm-test--wait (lambda () (= 1 (tab-bar--current-tab-index)))))
+         (tab-bar-close-other-tabs))))))
+
+(ert-deftest erwm-test-workspaces-off-says-why ()
+  "Without river_workspace_manager_v1, erwm binds nothing and says why."
+  (erwm-test--with-fake-compositor
+   (lambda (connection _compositor)
+     (let ((messages nil))
+       (cl-letf (((symbol-function 'message)
+                  (lambda (format &rest arguments)
+                    (push (apply #'format-message format arguments)
+                          messages))))
+         (should-not (erwm--bind-workspace-manager connection)))
+       (should (string-search "newer than 0.5.2" (car messages)))))))
+
 ;;; Placing apps
 
 (ert-deftest erwm-test-app-placed-over-its-window ()

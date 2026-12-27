@@ -637,6 +637,8 @@ its interface: erwm keeps window data in its own tables."
            :documentation "Id of each seat's cursor shape device, by seat.")
   (input-method-manager
    nil :documentation "Id of the zwp_input_method_manager_v2, or nil.")
+  (workspace-manager
+   nil :documentation "Id of the river_workspace_manager_v1, or nil.")
   (insertion nil :documentation "The `erwm--insertion' on its way, or nil.")
   (new-keys nil :documentation "Ids of key bindings not enabled yet.")
   (keyboard-held nil
@@ -1041,6 +1043,7 @@ return as soon as data comes: Info node `(elisp)Accepting Output'."
   "Seconds erwm waits for river at start and stop before it gives up.")
 
 (defvar erwm--manage-functions (list #'erwm--manage-frames
+                                     #'erwm--manage-workspaces
                                      #'erwm--manage-apps
                                      #'erwm--manage-placement
                                      #'erwm--manage-left-floats
@@ -1093,6 +1096,8 @@ roundtrip lets river's unavailable event arrive before erwm returns."
           (erwm--bind-offered connection 'river-libinput-config-v1)
           (setf (erwm--connection-input-method-manager connection)
                 (erwm--bind-offered connection 'zwp-input-method-manager-v2))
+          (setf (erwm--connection-workspace-manager connection)
+                (erwm--bind-workspace-manager connection))
           (erwm--roundtrip connection erwm--answer-seconds)
           (setq erwm--connection connection)
           (add-hook 'window-state-change-functions #'erwm--on-window-change)
@@ -1582,7 +1587,10 @@ sequence, so erwm asks for one with manage_dirty."
   (layer nil :documentation "Id of its river_layer_shell_output_v1.")
   (free-area nil
              :documentation "(X Y WIDTH HEIGHT) that panels leave, or nil.")
-  (captures 0 :documentation "Number of screen captures of this output."))
+  (captures 0 :documentation "Number of screen captures of this output.")
+  (workspace-group nil
+                   :documentation "Id of its river_workspace_group_v1, or nil.")
+  (workspaces nil :documentation "(ID NAME ACTIVE) of each tab, as last sent."))
 
 (defvar erwm--frame-token-count 0
   "Number of frame title tokens handed out, to keep them unique.")
@@ -1606,7 +1614,9 @@ sequence, so erwm asks for one with manage_dirty."
   (erwm--add-listener connection 'river-seat-v1 'removed
                       #'erwm--on-seat-removed)
   (erwm--add-listener connection 'river-seat-v1 'window-interaction
-                      #'erwm--on-window-interaction))
+                      #'erwm--on-window-interaction)
+  (erwm--add-listener connection 'river-workspace-v1 'activate-requested
+                      #'erwm--on-workspace-activate))
 
 (defun erwm--manage-frames (connection)
   "Show a frame of this Emacs on each output of CONNECTION, and focus it.
@@ -1965,9 +1975,13 @@ ashrwm fall back the same way."
 
 (defun erwm--on-output-removed (connection id)
   "Forget the output ID on CONNECTION and destroy it with its layer object.
-The layer object is erwm's id, so river answers its destroy with
-delete_id (`erwm--on-delete-id')."
+Its workspaces and their group go too.  These objects are erwm's ids,
+so river answers each destroy with delete_id (`erwm--on-delete-id')."
   (let ((output (gethash id (erwm--connection-outputs connection))))
+    (dolist (workspace (erwm--output-workspaces output))
+      (erwm--send connection (car workspace) 'destroy))
+    (when (erwm--output-workspace-group output)
+      (erwm--send connection (erwm--output-workspace-group output) 'destroy))
     (erwm--send connection (erwm--output-layer output) 'destroy))
   (remhash id (erwm--connection-outputs connection))
   (erwm--destroy-object connection id))
@@ -2012,6 +2026,108 @@ when the output changes (river_layer_shell_output_v1.set_default)."
       (erwm--send connection (erwm--output-layer output) 'set-default)
       (setf (erwm--connection-default-output connection)
             (erwm--output-id output)))))
+
+;;;; Workspaces
+
+;; Tabs are the workspaces (`erwm-mode-map').  A river that offers
+;; river_workspace_manager_v1 shows them to bars through ext-workspace,
+;; so erwm sends the tabs of each output's frame as one workspace group
+;; per output.  Workspace N stays tab N: a moved tab only renames
+;; workspaces.  A click in a bar selects the tab.  Every request but
+;; destroy must be in a manage sequence, else river ends the connection
+;; (river-workspace-v1.xml; ensureWindowing in river/WindowManager.zig).
+;; Uses: Outputs and frames.
+
+(defconst erwm--workspace-activate 1
+  "The activate capability of river_workspace_v1.")
+
+(defun erwm--bind-workspace-manager (connection)
+  "Bind river_workspace_manager_v1 on CONNECTION, or say why erwm cannot.
+River 0.5.2 lacks it; river main has it since commit dc654a4."
+  (or (erwm--bind-offered connection 'river-workspace-manager-v1)
+      (ignore
+       (message "erwm: Workspaces off: this river has no \
+river_workspace_manager_v1 (needs river newer than 0.5.2)"))))
+
+(defun erwm--manage-workspaces (connection)
+  "Send the tabs of each output's frame on CONNECTION as workspaces."
+  (when (erwm--connection-workspace-manager connection)
+    (maphash (lambda (_id output)
+               (let* ((window (erwm--output-window output))
+                      (frame (and window (erwm--window-frame window))))
+                 (when (frame-live-p frame)
+                   (erwm--sync-workspaces connection output
+                                          (erwm--frame-tabs frame)))))
+             (erwm--connection-outputs connection))))
+
+(defun erwm--frame-tabs (frame)
+  "Return (NAME ACTIVE) of each tab of FRAME, in order.
+`tab-bar-tabs' names the current tab from the selected window, so
+FRAME's own window is selected while it runs."
+  (with-selected-window (frame-selected-window frame)
+    (mapcar (lambda (tab)
+              (list (alist-get 'name tab) (eq (car tab) 'current-tab)))
+            (tab-bar-tabs frame))))
+
+(defun erwm--sync-workspaces (connection output tabs)
+  "Make the workspaces of OUTPUT on CONNECTION match TABS.
+TABS is as `erwm--frame-tabs' returns.  Only changes are sent."
+  (let ((workspaces (erwm--output-workspaces output)))
+    (dolist (workspace (nthcdr (length tabs) workspaces))
+      (erwm--send connection (car workspace) 'destroy))
+    (setf (erwm--output-workspaces output)
+          (cl-loop for tab in tabs
+                   for number from 1
+                   collect (erwm--sync-workspace
+                            connection output number tab
+                            (nth (1- number) workspaces))))))
+
+(defun erwm--sync-workspace (connection output number tab workspace)
+  "Send TAB, tab NUMBER of OUTPUT on CONNECTION, to WORKSPACE.
+WORKSPACE is (ID NAME ACTIVE) as last sent; when nil, make it.
+Return it as sent now."
+  (pcase-let* ((`(,name ,active) tab)
+               (`(,id ,sent-name ,sent-active)
+                (or workspace
+                    (list (erwm--make-workspace connection output number name)
+                          name nil))))
+    (unless (equal name sent-name)
+      (erwm--send connection id 'set-name name))
+    (unless (eq active sent-active)
+      (erwm--send connection id 'set-state (if active 1 0)))
+    (list id name active)))
+
+(defun erwm--make-workspace (connection output number name)
+  "Make workspace NUMBER named NAME in OUTPUT's group on CONNECTION.
+Return its id.  Its coordinates are the one number NUMBER, the tab
+number of `tab-bar-select-tab', so bars keep the tab order."
+  (let ((id (erwm--send connection (erwm--workspace-group connection output)
+                        'create-workspace nil name erwm--workspace-activate))
+        (coordinates (make-string 4 0)))
+    (erwm--write-uint32 coordinates 0 number)
+    (erwm--send connection id 'set-coordinates coordinates)
+    id))
+
+(defun erwm--workspace-group (connection output)
+  "Return the workspace group of OUTPUT on CONNECTION; make it if none."
+  (or (erwm--output-workspace-group output)
+      (let ((group (erwm--send connection
+                               (erwm--connection-workspace-manager connection)
+                               'create-workspace-group 0)))
+        (erwm--send connection group 'output-add (erwm--output-id output))
+        (setf (erwm--output-workspace-group output) group))))
+
+(defun erwm--on-workspace-activate (connection id)
+  "Select the tab of workspace ID on CONNECTION, on its output's frame.
+The frame is selected first, as a click on its own tab bar would."
+  (cl-loop for output being the hash-values
+           of (erwm--connection-outputs connection)
+           for index = (cl-position id (erwm--output-workspaces output)
+                                    :key #'car)
+           when index
+           do (let ((frame (erwm--window-frame (erwm--output-window output))))
+                (select-window (frame-selected-window frame))
+                (tab-bar-select-tab (1+ index)))))
 
 ;;;; Placing apps
 
