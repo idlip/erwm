@@ -6,20 +6,24 @@
 #   nix-build -E 'with import <nixpkgs> { }; callPackage ./river-scenefx.nix { }'
 {
   lib,
+  stdenv,
   river,
   scenefx,
-  zig_0_17,
   fetchFromCodeberg,
   fetchFromGitHub,
 }:
 
-# River master needs Zig 0.17.1, and the nixpkgs river recipe uses
-# zig_0_17 from river 0.5.2 on.
-assert lib.assertMsg
-  (lib.versionAtLeast river.version "0.5.2" && lib.versionAtLeast zig_0_17.version "0.17.1")
-  "river-scenefx needs a nixpkgs with river 0.5.2 and Zig 0.17.1 or newer (this one has river ${river.version}, Zig ${zig_0_17.version}); use nixpkgs-unstable";
-
 let
+  # River master needs Zig 0.17.1. It comes from the nixpkgs-unstable rev
+  # of shell.nix (bump both together); everything else comes from the
+  # caller's nixpkgs. Zig only compiles: it links against the build's C
+  # compiler and libraries.
+  zig =
+    (import (fetchTarball {
+      url = "https://github.com/NixOS/nixpkgs/archive/dc6ea0273c338051f4e9a3cbfc6f6525e1a04aa0.tar.gz";
+      sha256 = "1mk4kkd7856bfwzvy8b2hkx1mj02rffhi6vx7rh2al7navhpsdsz";
+    }) { inherit (stdenv.hostPlatform) system; }).zig_0_17;
+
   # SceneFX master: blur fixes after the 0.5 release (a screencast crash,
   # stale pixels at blur edges) and the scene changes of wlroots 0.20.2.
   scenefx-master = scenefx.overrideAttrs {
@@ -45,6 +49,16 @@ river.overrideAttrs (
     };
 
     patches = [ ./river-scenefx.patch ];
+
+    nativeBuildInputs = map (
+      input: if lib.getName input == "zig" then zig else input
+    ) previousAttrs.nativeBuildInputs;
+
+    zigDeps = zig.fetchDeps {
+      inherit (finalAttrs) src pname version;
+      fetchAll = true;
+      hash = "sha256-m9qXQPqrZzw7N0VjfCFJ3PZKbb3udzR0r8Xys4YEGL4=";
+    };
 
     buildInputs = previousAttrs.buildInputs ++ [ scenefx-master ];
 
