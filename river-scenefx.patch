@@ -1,0 +1,521 @@
+river-scenefx.patch: river drawn with SceneFX, with ext-background-effect-v1.
+
+Emacs asks for blur behind a translucent frame with the blur-background frame parameter, over the ext-background-effect-v1 protocol. Plain river has neither the protocol nor a renderer that blurs. This patch adds both. Only the root surface of a window or a layer surface gets blur.
+
+Base: river master 606390d (0.6.0-dev, https://codeberg.org/river/river).
+Needs: scenefx-0.5, wlroots-0.20, Zig 0.17.1. Build recipe: river-scenefx.nix.
+License: GPL-3.0-only, as river.
+Report problems with this patch to erwm (https://github.com/idlip/erwm), never to river: river takes no AI-assisted work (its CONTRIBUTING.md).
+Assisted-by: Claude:claude-opus-5-5
+
+Credits (ideas, no code copied as is):
+- river-fx by Carlos Prieto Ortiz (https://github.com/prietus/river-fx, d03e295): the SceneFX renderer swap and link order, one blur node under the window surfaces.
+- labwc-blur (https://github.com/grigio/labwc, branch ext-background-effect, 0cb14d0) and umbriel (https://github.com/noctalia-dev/umbriel, 19e814c): the surface addon and the double-buffered blur region.
+
+diff --git a/build.zig b/build.zig
+index 6da8756..5b0f246 100644
+--- a/build.zig
++++ b/build.zig
+@@ -83,6 +83,7 @@ pub fn build(b: *Build) !void {
+     scanner.addSystemProtocol("unstable/xdg-foreign/xdg-foreign-unstable-v2.xml");
+     scanner.addSystemProtocol("staging/ext-transient-seat/ext-transient-seat-v1.xml");
+     scanner.addSystemProtocol("staging/ext-workspace/ext-workspace-v1.xml");
++    scanner.addSystemProtocol("staging/ext-background-effect/ext-background-effect-v1.xml");
+ 
+     scanner.addCustomProtocol(b.path("protocol/river-window-management-v1.xml"));
+     scanner.addCustomProtocol(b.path("protocol/river-xkb-bindings-v1.xml"));
+@@ -121,6 +122,7 @@ pub fn build(b: *Build) !void {
+     scanner.generate("ext_session_lock_manager_v1", 1);
+     scanner.generate("ext_transient_seat_manager_v1", 1);
+     scanner.generate("ext_workspace_manager_v1", 1);
++    scanner.generate("ext_background_effect_manager_v1", 1);
+     scanner.generate("wp_cursor_shape_manager_v1", 1);
+     scanner.generate("wp_tearing_control_manager_v1", 1);
+     scanner.generate("wp_color_manager_v1", 2);
+@@ -180,6 +182,8 @@ pub fn build(b: *Build) !void {
+         river.root_module.linkSystemLibrary("libevdev", .{});
+         river.root_module.linkSystemLibrary("libinput", .{});
+         river.root_module.linkSystemLibrary("wayland-server", .{});
++        // SceneFX first: its wlr_scene_* symbols must win over wlroots' own.
++        river.root_module.linkSystemLibrary("scenefx-0.5", .{});
+         river.root_module.linkSystemLibrary("wlroots-0.20", .{});
+         river.root_module.linkSystemLibrary("xkbcommon", .{});
+         river.root_module.linkSystemLibrary("pixman-1", .{});
+diff --git a/river/BackgroundEffect.zig b/river/BackgroundEffect.zig
+new file mode 100644
+index 0000000..9b4caae
+--- /dev/null
++++ b/river/BackgroundEffect.zig
+@@ -0,0 +1,221 @@
++// SPDX-FileCopyrightText: © 2026 Dilip | Zororg
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! ext-background-effect-v1: a client asks for blur behind part of its
++//! surface. Only the root surface of a window or a layer surface gets the
++//! blur; its owner draws it with a SceneFX blur node.
++//!
++//! wlroots has no helper for this protocol. The surface addon and the
++//! double-buffered region follow labwc-blur's src/background-effect.c
++//! (https://github.com/grigio/labwc, 0cb14d0) and umbriel's
++//! src/server/background_effect.cpp (https://github.com/noctalia-dev/umbriel,
++//! 19e814c).
++
++const BackgroundEffect = @This();
++
++const std = @import("std");
++const wlr = @import("wlroots");
++const pixman = @import("pixman");
++const wayland = @import("wayland");
++const wl = wayland.server.wl;
++const ext = wayland.server.ext;
++
++const server = &@import("main.zig").server;
++const util = @import("util.zig");
++
++const SceneNodeData = @import("SceneNodeData.zig");
++
++const log = std.log.scoped(.wm);
++
++global: *wl.Global,
++
++pub fn init(background_effect: *BackgroundEffect) !void {
++    background_effect.* = .{
++        .global = try wl.Global.create(server.wl_server, ext.BackgroundEffectManagerV1, 1, *BackgroundEffect, background_effect, bind),
++    };
++}
++
++/// The blur box in surface coordinates, cut to the surface, or null when
++/// the surface asks for no blur.
++pub fn blurBox(surface: *wlr.Surface) ?wlr.Box {
++    const blur_surface = BlurSurface.fromSurface(surface) orelse return null;
++    if (!blur_surface.current.notEmpty()) return null;
++    const extents = blur_surface.current.extents;
++    var box: wlr.Box = .{
++        .x = extents.x1,
++        .y = extents.y1,
++        .width = extents.x2 - extents.x1,
++        .height = extents.y2 - extents.y1,
++    };
++    const surface_box: wlr.Box = .{
++        .x = 0,
++        .y = 0,
++        .width = surface.current.width,
++        .height = surface.current.height,
++    };
++    if (!box.intersection(&box, &surface_box)) return null;
++    return box;
++}
++
++fn bind(client: *wl.Client, _: *BackgroundEffect, version: u32, id: u32) void {
++    const manager = ext.BackgroundEffectManagerV1.create(client, version, id) catch {
++        client.postNoMemory();
++        log.err("out of memory", .{});
++        return;
++    };
++    manager.setHandler(?*anyopaque, handleManagerRequest, null, null);
++    manager.sendCapabilities(.{ .blur = true });
++}
++
++fn handleManagerRequest(
++    manager: *ext.BackgroundEffectManagerV1,
++    request: ext.BackgroundEffectManagerV1.Request,
++    _: ?*anyopaque,
++) void {
++    switch (request) {
++        .destroy => manager.destroy(),
++        .get_background_effect => |args| {
++            const surface = wlr.Surface.fromWlSurface(args.surface);
++            if (BlurSurface.fromSurface(surface) != null) {
++                manager.postError(.background_effect_exists, "the surface already has a background effect object");
++                return;
++            }
++            BlurSurface.create(manager.getClient(), manager.getVersion(), args.id, surface) catch {
++                manager.postNoMemory();
++                log.err("out of memory", .{});
++            };
++        },
++    }
++}
++
++/// Redraw the blur of the window or layer surface whose root is surface.
++fn updateOwner(surface: *wlr.Surface) void {
++    const node_data = SceneNodeData.fromSurface(surface) orelse return;
++    switch (node_data.data) {
++        .window => |window| if (window.rootSurface() == surface) window.updateBlur(),
++        .layer_surface => |layer_surface| if (layer_surface.wlr_layer_surface.surface == surface) layer_surface.updateBlur(),
++        else => {},
++    }
++}
++
++const BlurSurface = struct {
++    resource: *ext.BackgroundEffectSurfaceV1,
++    surface: *wlr.Surface,
++    addon: wlr.Addon,
++    synced: wlr.Surface.Synced,
++    pending: pixman.Region32,
++    current: pixman.Region32,
++
++    const addon_interface: wlr.Addon.Interface = .{
++        .name = "river_background_effect",
++        .destroy = handleSurfaceDestroy,
++    };
++
++    const synced_impl: wlr.Surface.Synced.Impl = .{
++        .state_size = @sizeOf(pixman.Region32),
++        .init_state = initState,
++        .finish_state = finishState,
++        .move_state = moveState,
++        .commit = handleCommit,
++    };
++
++    fn create(client: *wl.Client, version: u32, id: u32, surface: *wlr.Surface) error{ ResourceCreateFailed, OutOfMemory }!void {
++        const resource = try ext.BackgroundEffectSurfaceV1.create(client, version, id);
++        errdefer resource.destroy();
++
++        const blur_surface = try util.gpa.create(BlurSurface);
++        errdefer util.gpa.destroy(blur_surface);
++        blur_surface.* = .{
++            .resource = resource,
++            .surface = surface,
++            .addon = undefined,
++            .synced = undefined,
++            .pending = undefined,
++            .current = undefined,
++        };
++        try blur_surface.synced.init(surface, &synced_impl, &blur_surface.pending, &blur_surface.current);
++        blur_surface.addon.init(&surface.addons, null, &addon_interface);
++        resource.setHandler(*BlurSurface, handleRequest, handleResourceDestroy, blur_surface);
++    }
++
++    fn fromSurface(surface: *wlr.Surface) ?*BlurSurface {
++        const addon = surface.addons.find(null, &addon_interface) orelse return null;
++        const blur_surface: *BlurSurface = @fieldParentPtr("addon", addon);
++        return blur_surface;
++    }
++
++    fn deinit(blur_surface: *BlurSurface) void {
++        blur_surface.synced.deinit();
++        blur_surface.addon.deinit();
++        util.gpa.destroy(blur_surface);
++    }
++
++    fn handleRequest(
++        resource: *ext.BackgroundEffectSurfaceV1,
++        request: ext.BackgroundEffectSurfaceV1.Request,
++        blur_surface: *BlurSurface,
++    ) void {
++        switch (request) {
++            .destroy => resource.destroy(),
++            .set_blur_region => |args| {
++                blur_surface.pending.deinit();
++                blur_surface.pending.init();
++                const region = args.region orelse return;
++                if (!blur_surface.pending.copy(wlr_region_from_resource(region))) {
++                    resource.postNoMemory();
++                    log.err("out of memory", .{});
++                }
++            },
++        }
++    }
++
++    /// The protocol removes the blur on the next commit. Removing it at
++    /// once is simpler, and a client that drops the object is done with it.
++    fn handleResourceDestroy(_: *ext.BackgroundEffectSurfaceV1, blur_surface: *BlurSurface) void {
++        const surface = blur_surface.surface;
++        blur_surface.deinit();
++        updateOwner(surface);
++    }
++
++    fn handleSurfaceDestroy(addon: *wlr.Addon) callconv(.c) void {
++        const blur_surface: *BlurSurface = @fieldParentPtr("addon", addon);
++        blur_surface.resource.setHandler(?*anyopaque, handleRequestInert, null, null);
++        blur_surface.deinit();
++    }
++
++    fn handleRequestInert(
++        resource: *ext.BackgroundEffectSurfaceV1,
++        request: ext.BackgroundEffectSurfaceV1.Request,
++        _: ?*anyopaque,
++    ) void {
++        switch (request) {
++            .destroy => resource.destroy(),
++            .set_blur_region => resource.postError(.surface_destroyed, "the surface has been destroyed"),
++        }
++    }
++
++    fn handleCommit(synced: *wlr.Surface.Synced) callconv(.c) void {
++        const blur_surface: *BlurSurface = @fieldParentPtr("synced", synced);
++        updateOwner(blur_surface.surface);
++    }
++
++    fn initState(state: *anyopaque) callconv(.c) void {
++        const region: *pixman.Region32 = @ptrCast(@alignCast(state));
++        region.init();
++    }
++
++    fn finishState(state: *anyopaque) callconv(.c) void {
++        const region: *pixman.Region32 = @ptrCast(@alignCast(state));
++        region.deinit();
++    }
++
++    /// The pending region stays as it is: a commit without set_blur_region
++    /// keeps the last region.
++    fn moveState(destination: *anyopaque, source: *anyopaque) callconv(.c) void {
++        const destination_region: *pixman.Region32 = @ptrCast(@alignCast(destination));
++        const source_region: *pixman.Region32 = @ptrCast(@alignCast(source));
++        if (!destination_region.copy(source_region)) log.err("out of memory", .{});
++    }
++};
++
++extern fn wlr_region_from_resource(resource: *wl.Region) *pixman.Region32;
+diff --git a/river/LayerSurface.zig b/river/LayerSurface.zig
+index 8f97bd4..0fd5aa3 100644
+--- a/river/LayerSurface.zig
++++ b/river/LayerSurface.zig
+@@ -12,10 +12,12 @@ const zwlr = @import("wayland").server.zwlr;
+ const server = &@import("main.zig").server;
+ const util = @import("util.zig");
+ 
++const BackgroundEffect = @import("BackgroundEffect.zig");
+ const Output = @import("Output.zig");
+ const SceneNodeData = @import("SceneNodeData.zig");
+ const SlotMap = @import("slotmap").SlotMap;
+ const XdgPopup = @import("XdgPopup.zig");
++const scenefx = @import("scenefx.zig");
+ 
+ const log = std.log.scoped(.wm);
+ 
+@@ -34,6 +36,9 @@ wlr_layer_surface: *wlr.LayerSurfaceV1,
+ scene_layer_surface: *wlr.SceneLayerSurfaceV1,
+ popup_tree: *wlr.SceneTree,
+ configurable: bool = false,
++/// Blur behind the surface, made when the client first asks for it with
++/// ext-background-effect-v1.
++blur: ?*scenefx.SceneBlur = null,
+ 
+ destroy: wl.Listener(*wlr.LayerSurfaceV1) = wl.Listener(*wlr.LayerSurfaceV1).init(handleDestroy),
+ map: wl.Listener(void) = wl.Listener(void).init(handleMap),
+@@ -170,6 +175,27 @@ fn handleCommit(listener: *wl.Listener(*wlr.Surface), _: *wlr.Surface) void {
+     }
+ }
+ 
++/// Draw the blur the surface asks for, under its surface tree. The surface
++/// sits at the origin of its scene tree, so the box needs no offset.
++pub fn updateBlur(layer_surface: *LayerSurface) void {
++    const box = BackgroundEffect.blurBox(layer_surface.wlr_layer_surface.surface) orelse {
++        if (layer_surface.blur) |blur| blur.node.setEnabled(false);
++        return;
++    };
++    const blur = layer_surface.blur orelse create: {
++        const created = scenefx.SceneBlur.create(layer_surface.scene_layer_surface.tree, box.width, box.height) catch {
++            log.err("out of memory", .{});
++            return;
++        };
++        created.node.lowerToBottom();
++        layer_surface.blur = created;
++        break :create created;
++    };
++    blur.setSize(box.width, box.height);
++    blur.node.setPosition(box.x, box.y);
++    blur.node.setEnabled(true);
++}
++
+ fn handleNewPopup(listener: *wl.Listener(*wlr.XdgPopup), wlr_xdg_popup: *wlr.XdgPopup) void {
+     const layer_surface: *LayerSurface = @fieldParentPtr("new_popup", listener);
+ 
+diff --git a/river/Server.zig b/river/Server.zig
+index 9d4dc6d..7dcb563 100644
+--- a/river/Server.zig
++++ b/river/Server.zig
+@@ -15,6 +15,7 @@ const wp = wayland.server.wp;
+ 
+ const util = @import("util.zig");
+ 
++const BackgroundEffect = @import("BackgroundEffect.zig");
+ const IdleInhibitManager = @import("IdleInhibitManager.zig");
+ const InputManager = @import("InputManager.zig");
+ const LayerShell = @import("LayerShell.zig");
+@@ -36,6 +37,7 @@ const XkbBindings = @import("XkbBindings.zig");
+ const XkbConfig = @import("XkbConfig.zig");
+ const XwaylandOverrideRedirect = @import("XwaylandOverrideRedirect.zig");
+ const XwaylandWindow = @import("XwaylandWindow.zig");
++const scenefx = @import("scenefx.zig");
+ 
+ const log = std.log;
+ 
+@@ -105,6 +107,7 @@ xkb_bindings: XkbBindings,
+ touch_gestures: TouchGestures,
+ layer_shell: LayerShell,
+ workspace_manager: WorkspaceManager,
++background_effect: BackgroundEffect,
+ 
+ xwayland: if (build_options.xwayland) ?*wlr.Xwayland else void = if (build_options.xwayland) null,
+ new_xsurface: if (build_options.xwayland) wl.Listener(*wlr.XwaylandSurface) else void =
+@@ -135,7 +138,7 @@ pub fn init(server: *Server, runtime_xwayland: bool) !void {
+ 
+     var session: ?*wlr.Session = undefined;
+     const backend = try wlr.Backend.autocreate(loop, &session);
+-    const renderer = try wlr.Renderer.autocreate(backend);
++    const renderer = try scenefx.rendererCreate(backend);
+ 
+     const compositor = try wlr.Compositor.create(wl_server, 6, renderer);
+ 
+@@ -202,6 +205,7 @@ pub fn init(server: *Server, runtime_xwayland: bool) !void {
+         .touch_gestures = undefined,
+         .layer_shell = undefined,
+         .workspace_manager = undefined,
++        .background_effect = undefined,
+     };
+ 
+     if (renderer.getTextureFormats(@backingInt(wlr.BufferCap.dmabuf)) != null) {
+@@ -248,6 +252,7 @@ pub fn init(server: *Server, runtime_xwayland: bool) !void {
+     try server.xkb_config.init();
+     try server.idle_inhibit_manager.init();
+     try server.lock_manager.init();
++    try server.background_effect.init();
+ 
+     server.renderer.events.lost.add(&server.renderer_lost);
+     server.xdg_shell.events.new_toplevel.add(&server.new_xdg_toplevel);
+@@ -362,6 +367,7 @@ fn allowlist(server: *Server, global: *const wl.Global) bool {
+         global == server.color_representation_manager.global or
+         global == server.viewporter.global or
+         global == server.fractional_scale_manager.global or
++        global == server.background_effect.global or
+         global == server.compositor.global or
+         global == server.subcompositor.global or
+         global == server.cursor_shape_manager.global or
+@@ -459,7 +465,7 @@ fn gpuResetRecoverIdle(server: *Server) void {
+ 
+ fn gpuResetRecover(server: *Server) !void {
+     log.info("recovering from GPU reset", .{});
+-    const new_renderer = try wlr.Renderer.autocreate(server.backend);
++    const new_renderer = try scenefx.rendererCreate(server.backend);
+     errdefer new_renderer.destroy();
+ 
+     const new_allocator = try wlr.Allocator.autocreate(server.backend, new_renderer);
+diff --git a/river/Window.zig b/river/Window.zig
+index 84795a1..23a539c 100644
+--- a/river/Window.zig
++++ b/river/Window.zig
+@@ -17,6 +17,7 @@ const SlotMap = @import("slotmap").SlotMap;
+ const server = &@import("main.zig").server;
+ const util = @import("util.zig");
+ 
++const BackgroundEffect = @import("BackgroundEffect.zig");
+ const Decoration = @import("Decoration.zig");
+ const Output = @import("Output.zig");
+ const Scene = @import("Scene.zig");
+@@ -25,6 +26,7 @@ const Seat = @import("Seat.zig");
+ const WmNode = @import("WmNode.zig");
+ const XdgToplevel = @import("XdgToplevel.zig");
+ const XwaylandWindow = @import("XwaylandWindow.zig");
++const scenefx = @import("scenefx.zig");
+ 
+ const log = std.log.scoped(.wm);
+ 
+@@ -240,6 +242,13 @@ popup_tree: *wlr.SceneTree,
+ capture_scene: *wlr.Scene,
+ capture_source: ?*wlr.ExtImageCaptureSourceV1 = null,
+ 
++/// Blur behind the root surface, made when the client first asks for it
++/// with ext-background-effect-v1.
++blur: ?*scenefx.SceneBlur = null,
++/// The surface clip of the last render, in surface coordinates. An empty
++/// box means no clip; null means all content is clipped away.
++surface_clip: ?wlr.Box = null,
++
+ /// State to be sent to the wm in the next manage sequence.
+ wm_scheduled: struct {
+     dimensions_hint: DimensionsHint = .{},
+@@ -1163,6 +1172,8 @@ fn applySurfaceClip(window: *Window, a: *const wlr.Box, b: *const wlr.Box) void
+             // Clip boxes are both non-empty but don't intersect, all window
+             // content is clipped away.
+             window.surfaces.setEnabled(false);
++            window.surface_clip = null;
++            window.updateBlur();
+             return;
+         }
+     } else if (!a.empty()) {
+@@ -1182,6 +1193,47 @@ fn applySurfaceClip(window: *Window, a: *const wlr.Box, b: *const wlr.Box) void
+     if (!window.surfaces.tree.children.empty()) {
+         window.surfaces.tree.node.subsurfaceTreeSetClip(&surface_clip);
+     }
++    window.surface_clip = surface_clip;
++    window.updateBlur();
++}
++
++/// Draw the blur the root surface asks for, under the surfaces and cut to
++/// the surface clip. One blur node under the surfaces is river-fx's idea
++/// (Window.applyEffects); here the client asks, not the window manager.
++pub fn updateBlur(window: *Window) void {
++    const box = window.blurBox() orelse {
++        if (window.blur) |blur| blur.node.setEnabled(false);
++        return;
++    };
++    const blur = window.blur orelse create: {
++        const created = scenefx.SceneBlur.create(window.tree, box.width, box.height) catch {
++            log.err("out of memory", .{});
++            return;
++        };
++        created.node.placeBelow(&window.surfaces.tree.node);
++        window.blur = created;
++        break :create created;
++    };
++    blur.setSize(box.width, box.height);
++    blur.node.setPosition(box.x, box.y);
++    blur.node.setEnabled(true);
++}
++
++/// The blur box in window coordinates. The xdg surface tree sits at minus
++/// the window geometry (wlroots scene/xdg_shell.c).
++fn blurBox(window: *Window) ?wlr.Box {
++    const surface = window.rootSurface() orelse return null;
++    const surface_clip = window.surface_clip orelse return null;
++    var box = BackgroundEffect.blurBox(surface) orelse return null;
++    if (!surface_clip.empty() and !box.intersection(&box, &surface_clip)) return null;
++    switch (window.impl) {
++        .toplevel => |toplevel| {
++            box.x -= toplevel.geometry.x;
++            box.y -= toplevel.geometry.y;
++        },
++        .xwayland, .destroying => {},
++    }
++    return box;
+ }
+ 
+ /// Returns null if the window is currently being destroyed and no longer has
+diff --git a/river/scenefx.zig b/river/scenefx.zig
+new file mode 100644
+index 0000000..285f3bf
+--- /dev/null
++++ b/river/scenefx.zig
+@@ -0,0 +1,29 @@
++// SPDX-FileCopyrightText: © 2026 Dilip | Zororg
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! The few SceneFX functions river uses for blur. SceneFX replaces the
++//! wlroots scene API and only appends fields to its structs, so the
++//! zig-wlroots types stay valid. Idea from river-fx's scenefx.zig
++//! (https://github.com/prietus/river-fx, d03e295).
++
++const wlr = @import("wlroots");
++
++extern fn fx_renderer_create(backend: *wlr.Backend) ?*wlr.Renderer;
++/// SceneFX draws its effect nodes only with its own GLES2 renderer.
++pub fn rendererCreate(backend: *wlr.Backend) error{RendererCreateFailed}!*wlr.Renderer {
++    return fx_renderer_create(backend) orelse error.RendererCreateFailed;
++}
++
++/// A node that draws what is behind it, blurred. Only its first field is
++/// declared: river never reads the others.
++pub const SceneBlur = extern struct {
++    node: wlr.SceneNode,
++
++    extern fn wlr_scene_blur_create(parent: *wlr.SceneTree, width: c_int, height: c_int) ?*SceneBlur;
++    pub fn create(parent: *wlr.SceneTree, width: c_int, height: c_int) error{OutOfMemory}!*SceneBlur {
++        return wlr_scene_blur_create(parent, width, height) orelse error.OutOfMemory;
++    }
++
++    extern fn wlr_scene_blur_set_size(blur: *SceneBlur, width: c_int, height: c_int) void;
++    pub const setSize = wlr_scene_blur_set_size;
++};
