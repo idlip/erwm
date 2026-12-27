@@ -464,10 +464,19 @@ Emacs can blur what shows through a translucent frame. The frame asks the compos
 
 =blur-background= needs Emacs built with pwayl. It uses the ext-background-effect-v1 protocol. Plain river does not speak that protocol, so on river the frame stays translucent without blur.
 
-=river-scenefx.patch= in this repository adds the protocol to river master and draws river with SceneFX, which can blur. Build it with =river-scenefx.nix= on a nixpkgs with river 0.5.2 and Zig 0.17.1 (nixpkgs-unstable):
+=river-scenefx.patch= in this repository adds the protocol to river master and draws river with SceneFX, which can blur. It needs SceneFX 0.5 or newer, wlroots 0.20 and Zig 0.17.1. With Nix, =river-scenefx.nix= brings Zig 0.17.1 and takes every library from your own nixpkgs, so river uses your system's graphics libraries:
 
 #+begin_src sh
 nix-build -E 'with import <nixpkgs> { }; callPackage ./river-scenefx.nix { }'
+#+end_src
+
+Without Nix, install SceneFX, wlroots 0.20 and Zig 0.17.1, then build river as its README says, with the patch on top:
+
+#+begin_src sh
+git clone https://codeberg.org/river/river && cd river
+git checkout 606390d
+git apply /path/to/erwm/river-scenefx.patch
+zig build -Doptimize=ReleaseSafe -Dxwayland --prefix ~/.local install
 #+end_src
 
 In a NixOS flake, take erwm as an input and install the patched river in place of =pkgs.river=:
