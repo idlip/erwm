@@ -81,7 +81,7 @@
       (axis-relative-direction uint uint)
       (warp fixed fixed)])
     (river-window-manager-v1
-     :version 6
+     :version 7
      :requests
      [(stop)
       (destroy)
@@ -101,7 +101,7 @@
       (output (new-id river-output-v1))
       (seat (new-id river-seat-v1))])
     (river-window-v1
-     :version 6
+     :version 7
      :requests
      [(destroy)
       (close)
@@ -150,7 +150,7 @@
       (touch-move-requested object int)
       (touch-resize-requested object int uint)])
     (river-decoration-v1
-     :version 6
+     :version 7
      :requests
      [(destroy)
       (set-offset int int)
@@ -158,7 +158,7 @@
      :events
      [])
     (river-shell-surface-v1
-     :version 6
+     :version 7
      :requests
      [(destroy)
       (get-node (new-id river-node-v1))
@@ -166,7 +166,7 @@
      :events
      [])
     (river-node-v1
-     :version 6
+     :version 7
      :requests
      [(destroy)
       (set-position int int)
@@ -177,7 +177,7 @@
      :events
      [])
     (river-output-v1
-     :version 6
+     :version 7
      :requests
      [(destroy)
       (set-presentation-mode uint)]
@@ -188,7 +188,7 @@
       (dimensions int int)
       (capture-sessions uint)])
     (river-seat-v1
-     :version 6
+     :version 7
      :requests
      [(destroy)
       (focus-window object)
@@ -200,7 +200,8 @@
       (set-xcursor-theme string uint)
       (pointer-warp int int)
       (op-start-touch int)
-      (op-end-touch int)]
+      (op-end-touch int)
+      (notify-next-keyboard-input)]
      :events
      [(removed)
       (wl-seat uint)
@@ -213,9 +214,10 @@
       (pointer-position int int)
       (op-delta-touch int int int)
       (op-release-touch int)
-      (op-cancel-touch int)])
+      (op-cancel-touch int)
+      (keyboard-input)])
     (river-pointer-binding-v1
-     :version 6
+     :version 7
      :requests
      [(destroy)
       (enable)
@@ -223,6 +225,37 @@
      :events
      [(pressed)
       (released)])
+    (river-workspace-manager-v1
+     :version 1
+     :requests
+     [(destroy)
+      (create-workspace-group (new-id river-workspace-group-v1) uint)]
+     :events
+     [])
+    (river-workspace-group-v1
+     :version 1
+     :requests
+     [(destroy)
+      (set-capabilities uint)
+      (output-add object)
+      (output-remove object)
+      (create-workspace (new-id river-workspace-v1) string string uint)]
+     :events
+     [(create-workspace-requested string)])
+    (river-workspace-v1
+     :version 1
+     :requests
+     [(destroy)
+      (assign object)
+      (set-name string)
+      (set-coordinates array)
+      (set-state uint)
+      (set-capabilities uint)]
+     :events
+     [(activate-requested)
+      (deactivate-requested)
+      (assign-requested object)
+      (remove-requested)])
     (river-xkb-bindings-v1
      :version 3
      :requests

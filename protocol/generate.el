@@ -3,7 +3,7 @@
 ;;; Commentary:
 
 ;; A development tool, not part of the package.  Run with: just protocols
-;; The XML files come from river v0.5.2, Wayland f2ecaa6,
+;; The XML files come from river main 606390d, Wayland f2ecaa6,
 ;; wayland-protocols-wlr 0.3.12, wayland-protocols 1.48 and
 ;; wayland-protocols-misc 0.3.12.
 ;;
@@ -25,6 +25,7 @@
   '(("wayland.xml" "wl_display" "wl_registry" "wl_callback" "wl_seat"
      "wl_pointer")
     ("river-window-management-v1.xml")
+    ("river-workspace-v1.xml")
     ("river-xkb-bindings-v1.xml")
     ("river-layer-shell-v1.xml")
     ("river-input-management-v1.xml")

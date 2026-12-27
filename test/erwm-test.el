@@ -198,11 +198,11 @@ KIND is :requests or :events."
   ;; wayland.xml:141-147: bind has a new_id with no interface.
   (should (equal (erwm-test--table-message 'wl-registry :requests 0)
                  '(bind uint string uint new-id)))
-  ;; river-window-management-v1.xml:37 and :267, the seventh event.
+  ;; river-window-management-v1.xml:37 and :275, the seventh event.
   (should (equal (plist-get (alist-get 'river-window-manager-v1
                                        erwm--protocol-interfaces)
                             :version)
-                 6))
+                 7))
   (should (equal (erwm-test--table-message 'river-window-manager-v1 :events 6)
                  '(window (new-id river-window-v1)))))
 
@@ -441,7 +441,7 @@ Binding a global the compositor does not offer fails."
      (should (equal (substring (erwm-test--received compositor 108) 12)
                     (concat (erwm--encode-message
                              2 0 '(uint string uint new-id)
-                             '(7 "river_window_manager_v1" 6 3))
+                             '(7 "river_window_manager_v1" 7 3))
                             (erwm--encode-message
                              2 0 '(uint string uint new-id)
                              '(8 "river_xkb_bindings_v1" 1 4)))))
