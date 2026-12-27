@@ -371,10 +371,13 @@ DEFAULT, REQUIRE-MATCH and PREDICATE are those of `read-buffer'."
   (set-frame-parameter frame 'buffer-predicate #'erwm-utils-tab-buffer-p))
 
 ;;;###autoload
-(defun erwm-utils-tab-focus-toggle ()
-  "Turn focus on or off for the current tab only."
-  (interactive)
-  (let ((focus (not (erwm-utils--tab-focused-p))))
+(defun erwm-utils-tab-focus-toggle (&optional arg)
+  "Turn focus on or off for the current tab only.
+With ARG, turn it on if ARG is positive, else off, as `toggle-truncate-lines'."
+  (interactive "P")
+  (let ((focus (if (null arg)
+                   (not (erwm-utils--tab-focused-p))
+                 (> (prefix-numeric-value arg) 0))))
     (setf (alist-get 'erwm-focus (cdr (assq 'current-tab (tab-bar-tabs)))) focus)
     (erwm-utils-tab-focus-mode 1)
     (when focus
