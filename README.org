@@ -474,7 +474,7 @@ Without Nix, install SceneFX, wlroots 0.20 and Zig 0.17.1, then build river as i
 
 #+begin_src sh
 git clone https://codeberg.org/river/river && cd river
-git checkout 606390d
+git checkout 27a353d
 git apply /path/to/erwm/river-scenefx.patch
 zig build -Doptimize=ReleaseSafe -Dxwayland --prefix ~/.local install
 #+end_src

@@ -39,13 +39,13 @@ in
 river.overrideAttrs (
   finalAttrs: previousAttrs: {
     pname = "river-scenefx";
-    version = "0.6.0-dev-606390d";
+    version = "0.6.0-dev-27a353d";
 
     src = fetchFromCodeberg {
       owner = "river";
       repo = "river";
-      rev = "606390d05cbd3a8dece6d934cc3e906fb0bc1855";
-      hash = "sha256-FbHVI1Lj71spQzsklaaOCmJXj1IRGdzhPE+FCkJ6Cug=";
+      rev = "27a353de68d09462aabaabc6202c9aa0e24f7b2f";
+      hash = "sha256-ZEgb1H8KmA1totB1DrYHIEUMNC1urnNp1PlwQBiubd4=";
     };
 
     patches = [ ./river-scenefx.patch ];

@@ -6,9 +6,7 @@ A tiled window's blur shows the wallpaper (the background layer), blurred once p
 
 RIVER_SCENEFX_BLUR, read when river starts, picks how windows blur: auto (the default) shows tiled windows (set_tiled with any edge) the blurred wallpaper and gives the others a live blur; cached shows every window the wallpaper; live blurs what is behind every window. Any other value stops river with an error.
 
-It also carries one crash fix that river 0.5.0 and master 606390d lack. A VT switch destroys every output, but river keeps each in its list until the next manage sequence. A layer surface made in that gap with no output (noctalia makes its OSD there) got a destroyed output, and its first commit failed the assert in LayerSurface.handleCommit. LayerShell.handleNewSurface now skips destroyed outputs. Drop this part once river fixes it.
-
-Base: river master 606390d (0.6.0-dev, https://codeberg.org/river/river).
+Base: river master 27a353d (0.6.0-dev, https://codeberg.org/river/river).
 Needs: scenefx-0.5, wlroots-0.20, Zig 0.17.1. Build recipe: river-scenefx.nix.
 License: GPL-3.0-only, as river.
 Report problems with this patch to erwm (https://github.com/idlip/erwm), never to river: river takes no AI-assisted work (its CONTRIBUTING.md).
@@ -277,39 +275,6 @@ index 0000000..66883c6
 +};
 +
 +extern fn wlr_region_from_resource(resource: *wl.Region) *pixman.Region32;
-diff --git a/river/LayerShell.zig b/river/LayerShell.zig
-index 877512b..d0ecbc7 100644
---- a/river/LayerShell.zig
-+++ b/river/LayerShell.zig
-@@ -134,18 +134,24 @@ fn handleNewSurface(_: *wl.Listener(*wlr.LayerSurfaceV1), wlr_layer_surface: *wl
-         return;
-     }
- 
-+    // An output whose wlr_output is gone stays in the list until the next
-+    // manage sequence; a VT switch destroys every output, and a surface made
-+    // in that gap must not get a destroyed one.
-     if (wlr_layer_surface.output == null) {
-         var it = server.om.outputs.iterator();
-         while (it.next()) |output| {
--            if (output.layer_shell.requested.default) {
-+            if (output.wlr_output != null and output.layer_shell.requested.default) {
-                 wlr_layer_surface.output = output.wlr_output;
-                 break;
-             }
-         } else {
-             it = server.om.outputs.iterator();
--            if (it.next()) |output| {
--                log.info("window manager did not set default layer surface output, choosing arbitrary output", .{});
--                wlr_layer_surface.output = output.wlr_output;
-+            while (it.next()) |output| {
-+                if (output.wlr_output != null) {
-+                    log.info("window manager did not set default layer surface output, choosing arbitrary output", .{});
-+                    wlr_layer_surface.output = output.wlr_output;
-+                    break;
-+                }
-             } else {
-                 log.err("no output available for layer surface '{s}'", .{wlr_layer_surface.namespace});
-                 wlr_layer_surface.destroy();
 diff --git a/river/LayerSurface.zig b/river/LayerSurface.zig
 index 8f97bd4..ba7fa87 100644
 --- a/river/LayerSurface.zig
