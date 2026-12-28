@@ -2,7 +2,7 @@ river-scenefx.patch: river drawn with SceneFX, with ext-background-effect-v1.
 
 Emacs asks for blur behind a translucent frame with the blur-background frame parameter, over the ext-background-effect-v1 protocol. Plain river has neither the protocol nor a renderer that blurs. This patch adds both. Only the root surface of a window or a layer surface gets blur.
 
-The blur shows the wallpaper (the background layer), blurred once per output, not the windows in between (niri calls this xray). In erwm every app sits on a translucent Emacs frame, so a live blur of what is behind would show mostly that frame.
+The blur shows the wallpaper (the background layer), blurred once per output, not the windows in between (niri calls this xray). In erwm every app sits on a translucent Emacs frame, so a live blur of what is behind would show mostly that frame. Top and overlay layer surfaces, such as a bar, sit above the windows, so their blur is live: it shows the windows behind them.
 
 Base: river master 606390d (0.6.0-dev, https://codeberg.org/river/river).
 Needs: scenefx-0.5, wlroots-0.20, Zig 0.17.1. Build recipe: river-scenefx.nix.
@@ -265,7 +265,7 @@ index 0000000..e90be7a
 +
 +extern fn wlr_region_from_resource(resource: *wl.Region) *pixman.Region32;
 diff --git a/river/LayerSurface.zig b/river/LayerSurface.zig
-index 8f97bd4..104a280 100644
+index 8f97bd4..d6c95a7 100644
 --- a/river/LayerSurface.zig
 +++ b/river/LayerSurface.zig
 @@ -12,10 +12,12 @@ const zwlr = @import("wayland").server.zwlr;
@@ -313,12 +313,14 @@ index 8f97bd4..104a280 100644
      if (wlr_layer_surface.initial_commit) layer_surface.configurable = true;
  
      // If the layer was changed, move the LayerSurface to the proper tree.
-@@ -170,6 +183,28 @@ fn handleCommit(listener: *wl.Listener(*wlr.Surface), _: *wlr.Surface) void {
+@@ -170,6 +183,34 @@ fn handleCommit(listener: *wl.Listener(*wlr.Surface), _: *wlr.Surface) void {
      }
  }
  
 +/// Draw the blur the surface asks for, under its surface tree. The surface
-+/// sits at the origin of its scene tree, so the box needs no offset.
++/// sits at the origin of its scene tree, so the box needs no offset. Top and
++/// overlay surfaces, such as a bar, sit above the windows and blur them live;
++/// lower ones show the blurred wallpaper.
 +pub fn updateBlur(layer_surface: *LayerSurface) void {
 +    const box = BackgroundEffect.blurBox(layer_surface.wlr_layer_surface.surface) orelse {
 +        if (layer_surface.blur) |blur| blur.node.setEnabled(false);
@@ -330,10 +332,14 @@ index 8f97bd4..104a280 100644
 +            return;
 +        };
 +        created.node.lowerToBottom();
-+        created.setOnlyBlurBottomLayer(true);
 +        layer_surface.blur = created;
 +        break :create created;
 +    };
++    blur.setOnlyBlurBottomLayer(switch (layer_surface.wlr_layer_surface.current.layer) {
++        .top, .overlay => false,
++        .background, .bottom => true,
++        _ => unreachable,
++    });
 +    blur.setSize(box.width, box.height);
 +    blur.node.setPosition(box.x, box.y);
 +    blur.node.setEnabled(true);
