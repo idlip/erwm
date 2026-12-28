@@ -1298,6 +1298,10 @@ shows its buffer it is hidden, and it shows again when one does."
                                compositor app 'river-window-v1
                                'set-clip-box)
                               (list (list 0 0 width height))))
+               ;; Tiled on all edges: only its own frame is behind it.
+               (should (equal (erwm-test--request-arguments
+                               compositor app 'river-window-v1 'set-tiled)
+                              '((15))))
                (should (equal (erwm-test--request-arguments
                                compositor node 'river-node-v1 'place-above)
                               (list (list (erwm--window-node
@@ -1884,7 +1888,14 @@ and erwm never retires it."
                  (should (equal (erwm-test--request-arguments
                                  compositor app-node 'river-node-v1
                                  'place-above)
-                                (list (list frame-node)))))
+                                (list (list frame-node))))
+                 ;; The app in a float is tiled too; the floating frame is
+                 ;; not, so river-scenefx blurs what is behind it live.
+                 (should (equal (erwm-test--request-arguments
+                                 compositor app 'river-window-v1 'set-tiled)
+                                '((15))))
+                 (should-not (erwm-test--request-arguments
+                              compositor frame 'river-window-v1 'set-tiled)))
                (should (= selected 1))
                (should (member '(10 20 300 200) minibuffer-boxes))
                (should (equal (erwm-test--request-arguments

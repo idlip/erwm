@@ -2380,11 +2380,17 @@ always 1 here (pwaylfns.c, frame.h)."
   "Show the app WINDOW on CONNECTION in BOX, cut to it.
 The app goes just above FRAME-WINDOW, the river window of its frame,
 so a tile never covers a floating frame.  rau stacks its tiles the
-same way (rau-be.el)."
+same way (rau-be.el).
+The app is tiled on all edges (river_window_v1.set_tiled), even in a
+floating frame: it always covers a window of its own frame, so nothing
+but that frame is right behind it.  river-scenefx.patch then gives it
+the blurred wallpaper, not a blur of that frame."
   (when (erwm--place-window window (nth 0 box) (nth 1 box)
                             (nth 2 box) (nth 3 box))
     (erwm--send connection (erwm--window-id window) 'set-clip-box
                 0 0 (nth 2 box) (nth 3 box))
+    (erwm--send connection (erwm--window-id window) 'set-tiled
+                erwm--all-edges)
     (erwm--send connection (erwm--window-node-id window) 'place-above
                 (erwm--window-node-id frame-window))))
 
