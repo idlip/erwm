@@ -184,7 +184,7 @@ With this module, the files from =etc/= and =share/= for the portals are not nee
 
 * Frames and monitors
 
-erwm shows one Emacs frame on each monitor. A new monitor gets a new frame. A removed monitor takes the frame erwm made for it, never a frame that existed before erwm started, and never the last frame. Each frame covers the monitor area that panels leave free.
+erwm shows one Emacs frame on each monitor. A new monitor gets a new frame. A removed monitor's frame is hidden, not deleted, and comes back with its windows and tabs on the next monitor that needs a frame, as after a VT switch. Each frame covers the monitor area that panels leave free.
 
 A frame made later, by =C-x 5 2=, =emacsclient -c= or a package such as ediff, floats over the monitor of the selected frame at its own size (see [[#floating-apps][Floating apps]]).
 

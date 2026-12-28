@@ -1620,8 +1620,8 @@ sequence, so erwm asks for one with manage_dirty."
 
 (defun erwm--manage-frames (connection)
   "Show a frame of this Emacs on each output of CONNECTION, and focus it.
-Frames come and go with outputs, as in rau and reka (rau-be.el,
-src/lib.rs)."
+Frames come with outputs, as in rau and reka (rau-be.el, src/lib.rs),
+but stay when an output goes (`erwm--hide-unshown-frames')."
   (maphash (lambda (_id window)
              (when (and (erwm--own-frame-p window)
                         (not (erwm--window-frame window)))
@@ -1635,7 +1635,7 @@ src/lib.rs)."
                (when (and frame (frame-live-p frame))
                  (erwm--place-floating-frame connection window))))
            (erwm--connection-windows connection))
-  (erwm--retire-frames connection))
+  (erwm--hide-unshown-frames connection))
 
 (defconst erwm--all-edges 15
   "The edges top 1, bottom 2, left 4 and right 8 of river_window_v1.")
@@ -1770,24 +1770,21 @@ first configure in this Emacs, it only holds back drawing
     (puthash token (cons frame nil)
              (erwm--connection-frame-tokens connection))))
 
-(defun erwm--retire-frames (connection)
-  "Delete each frame erwm made on CONNECTION that no output shows.
-Frames the user had before erwm started are never deleted, and the
-last frame, which Emacs needs, is kept.  A floating frame goes with
-its buffer instead (`erwm-display-buffer-floating').  A timer deletes
-outside the manage sequence."
+(defun erwm--hide-unshown-frames (connection)
+  "Hide each frame on CONNECTION that no output shows.
+rau and reka delete the frame of an output that goes away.  erwm keeps
+it, with its windows and tabs, for the next output that needs a frame
+\(`erwm--free-frame-window'): a VT switch removes every output, as
+wlroots destroys them while the session is paused.  A floating frame
+goes with its buffer instead (`erwm-display-buffer-floating')."
   (let ((shown (cl-loop for output being the hash-values
                         of (erwm--connection-outputs connection)
                         collect (erwm--output-window output))))
     (maphash (lambda (_id window)
                (let ((frame (erwm--window-frame window)))
                  (when (and frame (not (memq window shown))
-                            (frame-live-p frame)
-                            (frame-parameter frame 'erwm-made)
-                            (not (frame-parameter frame 'erwm-floating))
-                            (cdr (erwm--emacs-frames)))
-                   (setf (erwm--window-frame window) nil)
-                   (run-at-time 0 nil #'delete-frame frame t))))
+                            (not (frame-parameter frame 'erwm-floating)))
+                   (erwm--hide-window connection window))))
              (erwm--connection-windows connection))))
 
 (defun erwm--place-window (window x y width height)
@@ -2183,7 +2180,7 @@ of a sequence's."
            (cond ((or (not frame-window)
                       (erwm--screencast-hidden-p connection window
                                                  frame-window))
-                  (erwm--hide-app connection window))
+                  (erwm--hide-window connection window))
                  ((erwm--fullscreen-app-p window emacs-window)
                   (erwm--show-fullscreen
                    connection window
@@ -2312,8 +2309,8 @@ manage sequence, as river asks (river_window_v1.exit_fullscreen)."
 Showing a floating app in a tiled window tiles it (owner's choice);
 the float would show only its placeholder text.  The buffer keeps the
 float's size for the next float, as with `erwm-floating-toggle'.  A
-timer deletes outside the manage sequence, as `erwm--retire-frames'
-does."
+timer deletes outside the manage sequence, as `erwm--make-frame' makes
+frames there."
   (maphash (lambda (_id window)
              (let ((frame (erwm--window-frame window)))
                (when (and frame (frame-live-p frame)
@@ -2488,8 +2485,8 @@ them non-exclusively."
     (when emacs-window
       (select-window emacs-window))))
 
-(defun erwm--hide-app (connection window)
-  "Hide the app WINDOW on CONNECTION, unless it is hidden already."
+(defun erwm--hide-window (connection window)
+  "Hide WINDOW, an app or a frame, on CONNECTION, unless it is hidden."
   (when (erwm--window-box window)
     (erwm--send connection (erwm--window-id window) 'hide)
     (setf (erwm--window-box window) nil)))
