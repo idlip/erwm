@@ -1197,7 +1197,9 @@ activate capability.  A removed tab destroys the last workspace."
                           '((#xff000002))))
            (should (equal (sent group 'river-workspace-group-v1
                                 'create-workspace)
-                          `((,first nil "a" 1) (,second nil "b" 1))))
+                          `((,first ,(format "erwm-%d-1" #xff000002) "a" 1)
+                            (,second ,(format "erwm-%d-2" #xff000002)
+                                     "b" 1))))
            (should (equal (sent first 'river-workspace-v1 'set-coordinates)
                           (list (list (unibyte-string 1 0 0 0)))))
            (should (equal (sent second 'river-workspace-v1 'set-coordinates)

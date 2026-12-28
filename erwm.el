@@ -2100,9 +2100,17 @@ Return it as sent now."
 (defun erwm--make-workspace (connection output number name)
   "Make workspace NUMBER named NAME in OUTPUT's group on CONNECTION.
 Return its id.  Its coordinates are the one number NUMBER, the tab
-number of `tab-bar-select-tab', so bars keep the tab order."
+number of `tab-bar-select-tab', so bars keep the tab order.  Its
+identifier is the output and NUMBER: a tab name changes with its
+buffer, and noctalia takes the name for identity when there is no
+identifier (activeWorkspaceId in src/shell/bar/bar.cpp, v5.3.0).  The
+identifier starts with a letter, because noctalia shows a leading
+number of it as the label (numericWorkspaceId in
+src/shell/bar/widgets/workspaces_widget.cpp)."
   (let ((id (erwm--send connection (erwm--workspace-group connection output)
-                        'create-workspace nil name erwm--workspace-activate))
+                        'create-workspace
+                        (format "erwm-%d-%d" (erwm--output-id output) number)
+                        name erwm--workspace-activate))
         (coordinates (make-string 4 0)))
     (erwm--write-uint32 coordinates 0 number)
     (erwm--send connection id 'set-coordinates coordinates)
