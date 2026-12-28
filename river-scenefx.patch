@@ -2,7 +2,7 @@ river-scenefx.patch: river drawn with SceneFX, with ext-background-effect-v1.
 
 Emacs asks for blur behind a translucent frame with the blur-background frame parameter, over the ext-background-effect-v1 protocol. Plain river has neither the protocol nor a renderer that blurs. This patch adds both. Only the root surface of a window or a layer surface gets blur.
 
-The blur shows the wallpaper (the background layer), blurred once per output, not the windows in between (niri calls this xray). In erwm every app sits on a translucent Emacs frame, so a live blur of what is behind would show mostly that frame. Top and overlay layer surfaces, such as a bar, sit above the windows, so their blur is live: it shows the windows behind them.
+The blur shows the wallpaper (the background layer), blurred once per output, not the windows in between (niri calls this xray). In erwm every app sits on a translucent Emacs frame, so a live blur of what is behind would show mostly that frame. Top and overlay layer surfaces, such as a bar, sit above the windows, so their blur is live: it shows the windows behind them. A layer surface's blur covers the whole surface and its own pixels mask it, so a bar that draws in one surface the size of the output blurs only where it draws.
 
 RIVER_SCENEFX_BLUR=live, set when river starts, gives windows a live blur of what is behind them instead (in erwm that is mostly the Emacs frame). RIVER_SCENEFX_BLUR=cached is the default. Any other value stops river with an error.
 
@@ -271,7 +271,7 @@ index 0000000..4925cc1
 +
 +extern fn wlr_region_from_resource(resource: *wl.Region) *pixman.Region32;
 diff --git a/river/LayerSurface.zig b/river/LayerSurface.zig
-index 8f97bd4..d6c95a7 100644
+index 8f97bd4..ba7fa87 100644
 --- a/river/LayerSurface.zig
 +++ b/river/LayerSurface.zig
 @@ -12,10 +12,12 @@ const zwlr = @import("wayland").server.zwlr;
@@ -297,7 +297,18 @@ index 8f97bd4..d6c95a7 100644
  
  destroy: wl.Listener(*wlr.LayerSurfaceV1) = wl.Listener(*wlr.LayerSurfaceV1).init(handleDestroy),
  map: wl.Listener(void) = wl.Listener(void).init(handleMap),
-@@ -140,6 +145,7 @@ fn handleUnmap(listener: *wl.Listener(void)) void {
+@@ -102,6 +107,10 @@ fn handleMap(listener: *wl.Listener(void)) void {
+ 
+     log.debug("layer surface '{s}' mapped", .{wlr_layer_surface.namespace});
+ 
++    // The blur's mask is found only in an enabled scene tree, and wlroots
++    // enables it on map, after the commit that set the blur region.
++    layer_surface.updateBlur();
++
+     if (wlr_layer_surface.current.keyboard_interactive == .on_demand) {
+         var it = server.input_manager.seats.iterator();
+         while (it.next()) |seat| {
+@@ -140,6 +149,7 @@ fn handleUnmap(listener: *wl.Listener(void)) void {
  
      // Beware: it is possible for arrange() to destroy this LayerSurface!
      const output: *Output = @ptrCast(@alignCast(layer_surface.wlr_layer_surface.output.?.data));
@@ -305,7 +316,7 @@ index 8f97bd4..d6c95a7 100644
      output.layer_shell.arrange();
      server.layer_shell.checkExclusiveFocus();
      server.wm.dirtyWindowing();
-@@ -151,6 +157,13 @@ fn handleCommit(listener: *wl.Listener(*wlr.Surface), _: *wlr.Surface) void {
+@@ -151,6 +161,13 @@ fn handleCommit(listener: *wl.Listener(*wlr.Surface), _: *wlr.Surface) void {
  
      assert(wlr_layer_surface.output != null);
  
@@ -319,21 +330,26 @@ index 8f97bd4..d6c95a7 100644
      if (wlr_layer_surface.initial_commit) layer_surface.configurable = true;
  
      // If the layer was changed, move the LayerSurface to the proper tree.
-@@ -170,6 +183,34 @@ fn handleCommit(listener: *wl.Listener(*wlr.Surface), _: *wlr.Surface) void {
+@@ -170,6 +187,57 @@ fn handleCommit(listener: *wl.Listener(*wlr.Surface), _: *wlr.Surface) void {
      }
  }
  
-+/// Draw the blur the surface asks for, under its surface tree. The surface
-+/// sits at the origin of its scene tree, so the box needs no offset. Top and
-+/// overlay surfaces, such as a bar, sit above the windows and blur them live;
-+/// lower ones show the blurred wallpaper.
++/// Draw the blur the surface asks for, under its surface tree. A bar often
++/// draws in one surface the size of the output, so the blur covers the whole
++/// surface and its own pixels mask it: only what the surface draws is
++/// blurred, rounded corners included (mango's layer blur does the same; niri
++/// cuts to the region's rectangles instead). The client's region only turns
++/// the blur on. Top and overlay surfaces sit above the windows and blur them
++/// live; lower ones show the blurred wallpaper.
 +pub fn updateBlur(layer_surface: *LayerSurface) void {
-+    const box = BackgroundEffect.blurBox(layer_surface.wlr_layer_surface.surface) orelse {
++    const surface = layer_surface.wlr_layer_surface.surface;
++    const mask = layer_surface.rootBuffer();
++    if (mask == null or BackgroundEffect.blurBox(surface) == null) {
 +        if (layer_surface.blur) |blur| blur.node.setEnabled(false);
 +        return;
-+    };
++    }
 +    const blur = layer_surface.blur orelse create: {
-+        const created = scenefx.SceneBlur.create(layer_surface.scene_layer_surface.tree, box.width, box.height) catch {
++        const created = scenefx.SceneBlur.create(layer_surface.scene_layer_surface.tree, 0, 0) catch {
 +            log.err("out of memory", .{});
 +            return;
 +        };
@@ -341,14 +357,32 @@ index 8f97bd4..d6c95a7 100644
 +        layer_surface.blur = created;
 +        break :create created;
 +    };
++    blur.setTransparencyMaskSource(mask);
 +    blur.setOnlyBlurBottomLayer(switch (layer_surface.wlr_layer_surface.current.layer) {
 +        .top, .overlay => false,
 +        .background, .bottom => true,
 +        _ => unreachable,
 +    });
-+    blur.setSize(box.width, box.height);
-+    blur.node.setPosition(box.x, box.y);
++    blur.setSize(surface.current.width, surface.current.height);
 +    blur.node.setEnabled(true);
++}
++
++/// The scene buffer of the surface itself, not of a subsurface. It sits at
++/// the origin of the layer surface's scene tree, as the blur node does.
++fn rootBuffer(layer_surface: *LayerSurface) ?*wlr.SceneBuffer {
++    var search: RootBufferSearch = .{ .surface = layer_surface.wlr_layer_surface.surface };
++    layer_surface.scene_layer_surface.tree.node.forEachBuffer(*RootBufferSearch, rootBufferIter, &search);
++    return search.found;
++}
++
++const RootBufferSearch = struct {
++    surface: *wlr.Surface,
++    found: ?*wlr.SceneBuffer = null,
++};
++
++fn rootBufferIter(buffer: *wlr.SceneBuffer, _: c_int, _: c_int, search: *RootBufferSearch) void {
++    const scene_surface = wlr.SceneSurface.tryFromBuffer(buffer) orelse return;
++    if (scene_surface.surface == search.surface) search.found = buffer;
 +}
 +
  fn handleNewPopup(listener: *wl.Listener(*wlr.XdgPopup), wlr_xdg_popup: *wlr.XdgPopup) void {
@@ -687,10 +721,10 @@ index 5ee24b0..0910beb 100644
  
 diff --git a/river/scenefx.zig b/river/scenefx.zig
 new file mode 100644
-index 0000000..30bd5cf
+index 0000000..9a71fe9
 --- /dev/null
 +++ b/river/scenefx.zig
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,57 @@
 +// SPDX-FileCopyrightText: © 2026 Dilip | Zororg
 +// SPDX-License-Identifier: GPL-3.0-only
 +
@@ -724,6 +758,11 @@ index 0000000..30bd5cf
 +    /// Show the output's SceneOptimizedBlur instead of blurring what is
 +    /// behind the node now, so windows in between do not dim the blur.
 +    pub const setOnlyBlurBottomLayer = wlr_scene_blur_set_should_only_blur_bottom_layer;
++
++    extern fn wlr_scene_blur_set_transparency_mask_source(blur: *SceneBlur, source: ?*wlr.SceneBuffer) void;
++    /// Blur only where this buffer draws something. SceneFX stretches the
++    /// buffer over the blur node, so both must have the same box.
++    pub const setTransparencyMaskSource = wlr_scene_blur_set_transparency_mask_source;
 +};
 +
 +/// Blurs what is drawn under it once, into a texture that blur nodes set to
