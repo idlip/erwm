@@ -489,6 +489,8 @@ inputs.erwm = { url = "github:idlip/erwm"; flake = false; };
 environment.systemPackages = [ (pkgs.callPackage "${inputs.erwm}/river-scenefx.nix" { }) ];
 #+end_src
 
+=RIVER_SCENEFX_BLUR= (=auto= by default, =cached= or =live=) picks how windows blur: in =auto=, tiled windows show the blurred wallpaper and other windows blur what is behind them; erwm tiles every app, so floating Emacs frames are the ones that blur live.
+
 The patch is not part of river. Report its problems to erwm, never to river.
 
 * Desktop batteries (erwm-utils)
