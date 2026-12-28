@@ -4,6 +4,8 @@ Emacs asks for blur behind a translucent frame with the blur-background frame pa
 
 The blur shows the wallpaper (the background layer), blurred once per output, not the windows in between (niri calls this xray). In erwm every app sits on a translucent Emacs frame, so a live blur of what is behind would show mostly that frame. Top and overlay layer surfaces, such as a bar, sit above the windows, so their blur is live: it shows the windows behind them.
 
+RIVER_SCENEFX_BLUR=live, set when river starts, gives windows a live blur of what is behind them instead (in erwm that is mostly the Emacs frame). RIVER_SCENEFX_BLUR=cached is the default. Any other value stops river with an error.
+
 Base: river master 606390d (0.6.0-dev, https://codeberg.org/river/river).
 Needs: scenefx-0.5, wlroots-0.20, Zig 0.17.1. Build recipe: river-scenefx.nix.
 License: GPL-3.0-only, as river.
@@ -46,10 +48,10 @@ index 6da8756..5b0f246 100644
          river.root_module.linkSystemLibrary("pixman-1", .{});
 diff --git a/river/BackgroundEffect.zig b/river/BackgroundEffect.zig
 new file mode 100644
-index 0000000..e90be7a
+index 0000000..4925cc1
 --- /dev/null
 +++ b/river/BackgroundEffect.zig
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,218 @@
 +// SPDX-FileCopyrightText: © 2026 Dilip | Zororg
 +// SPDX-License-Identifier: GPL-3.0-only
 +
@@ -78,6 +80,10 @@ index 0000000..e90be7a
 +const SceneNodeData = @import("SceneNodeData.zig");
 +
 +const log = std.log.scoped(.wm);
++
++/// Set from RIVER_SCENEFX_BLUR at start (main.zig). False, the default, shows
++/// each window the output's blurred wallpaper; true blurs what is behind it.
++pub var live_window_blur = false;
 +
 +global: *wl.Global,
 +
@@ -560,7 +566,7 @@ index 9d4dc6d..9a29be0 100644
          }
      }
 diff --git a/river/Window.zig b/river/Window.zig
-index 84795a1..35ef102 100644
+index 84795a1..8c059e2 100644
 --- a/river/Window.zig
 +++ b/river/Window.zig
 @@ -17,6 +17,7 @@ const SlotMap = @import("slotmap").SlotMap;
@@ -624,7 +630,7 @@ index 84795a1..35ef102 100644
 +            return;
 +        };
 +        created.node.placeBelow(&window.surfaces.tree.node);
-+        created.setOnlyBlurBottomLayer(true);
++        created.setOnlyBlurBottomLayer(!BackgroundEffect.live_window_blur);
 +        window.blur = created;
 +        break :create created;
 +    };
@@ -651,6 +657,34 @@ index 84795a1..35ef102 100644
  }
  
  /// Returns null if the window is currently being destroyed and no longer has
+diff --git a/river/main.zig b/river/main.zig
+index 5ee24b0..0910beb 100644
+--- a/river/main.zig
++++ b/river/main.zig
+@@ -18,6 +18,7 @@ const flags = @import("flags");
+ const util = @import("util.zig");
+ const process = @import("process.zig");
+ 
++const BackgroundEffect = @import("BackgroundEffect.zig");
+ const Server = @import("Server.zig");
+ 
+ const io = Io.Threaded.global_single_threaded.io();
+@@ -144,6 +145,15 @@ pub fn main(init: std.process.Init.Minimal) anyerror!void {
+         .warn, .err => .err,
+     });
+ 
++    if (init.environ.getPosix("RIVER_SCENEFX_BLUR")) |mode| {
++        BackgroundEffect.live_window_blur = if (mem.eql(u8, mode, "live"))
++            true
++        else if (mem.eql(u8, mode, "cached"))
++            false
++        else
++            fatal("invalid RIVER_SCENEFX_BLUR '{s}', use live or cached", .{mode});
++    }
++
+     try server.init(runtime_xwayland);
+     defer server.deinit();
+ 
 diff --git a/river/scenefx.zig b/river/scenefx.zig
 new file mode 100644
 index 0000000..30bd5cf
