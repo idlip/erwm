@@ -2,9 +2,9 @@ river-scenefx.patch: river drawn with SceneFX, with ext-background-effect-v1.
 
 Emacs asks for blur behind a translucent frame with the blur-background frame parameter, over the ext-background-effect-v1 protocol. Plain river has neither the protocol nor a renderer that blurs. This patch adds both. Only the root surface of a window or a layer surface gets blur.
 
-The blur shows the wallpaper (the background layer), blurred once per output, not the windows in between (niri calls this xray). In erwm every app sits on a translucent Emacs frame, so a live blur of what is behind would show mostly that frame. Top and overlay layer surfaces, such as a bar, sit above the windows, so their blur is live: it shows the windows behind them. A layer surface's blur covers the whole surface and its own pixels mask it, so a bar that draws in one surface the size of the output blurs only where it draws.
+A tiled window's blur shows the wallpaper (the background layer), blurred once per output, not the windows in between (niri calls this xray): in erwm every app sits on a translucent Emacs frame, and the part under a tiled app is only room the window manager gave it. Other windows, such as floats, sit over real content, so their blur is live and shows it. Top and overlay layer surfaces, such as a bar, sit above the windows, so their blur is live too. A layer surface's blur covers the whole surface and its own pixels mask it, so a bar that draws in one surface the size of the output blurs only where it draws.
 
-RIVER_SCENEFX_BLUR=live, set when river starts, gives windows a live blur of what is behind them instead (in erwm that is mostly the Emacs frame). RIVER_SCENEFX_BLUR=cached is the default. Any other value stops river with an error.
+RIVER_SCENEFX_BLUR, read when river starts, picks how windows blur: auto (the default) shows tiled windows (set_tiled with any edge) the blurred wallpaper and gives the others a live blur; cached shows every window the wallpaper; live blurs what is behind every window. Any other value stops river with an error.
 
 Base: river master 606390d (0.6.0-dev, https://codeberg.org/river/river).
 Needs: scenefx-0.5, wlroots-0.20, Zig 0.17.1. Build recipe: river-scenefx.nix.
@@ -48,10 +48,10 @@ index 6da8756..5b0f246 100644
          river.root_module.linkSystemLibrary("pixman-1", .{});
 diff --git a/river/BackgroundEffect.zig b/river/BackgroundEffect.zig
 new file mode 100644
-index 0000000..4925cc1
+index 0000000..66883c6
 --- /dev/null
 +++ b/river/BackgroundEffect.zig
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,223 @@
 +// SPDX-FileCopyrightText: © 2026 Dilip | Zororg
 +// SPDX-License-Identifier: GPL-3.0-only
 +
@@ -81,9 +81,14 @@ index 0000000..4925cc1
 +
 +const log = std.log.scoped(.wm);
 +
-+/// Set from RIVER_SCENEFX_BLUR at start (main.zig). False, the default, shows
-+/// each window the output's blurred wallpaper; true blurs what is behind it.
-+pub var live_window_blur = false;
++/// How a window's blur is drawn, set from RIVER_SCENEFX_BLUR at start
++/// (main.zig). cached shows the output's blurred wallpaper, live blurs what
++/// is behind the window, auto (the default) picks per window: a tiled window
++/// only covers space the window manager gave it, so it shows the wallpaper;
++/// any other window floats over real content, so it blurs that (dwl's
++/// scenefx patch makes the same split).
++pub const WindowBlur = enum { auto, cached, live };
++pub var window_blur: WindowBlur = .auto;
 +
 +global: *wl.Global,
 +
@@ -600,7 +605,7 @@ index 9d4dc6d..9a29be0 100644
          }
      }
 diff --git a/river/Window.zig b/river/Window.zig
-index 84795a1..8c059e2 100644
+index 84795a1..242ac0a 100644
 --- a/river/Window.zig
 +++ b/river/Window.zig
 @@ -17,6 +17,7 @@ const SlotMap = @import("slotmap").SlotMap;
@@ -642,7 +647,7 @@ index 84795a1..8c059e2 100644
              return;
          }
      } else if (!a.empty()) {
-@@ -1182,6 +1193,48 @@ fn applySurfaceClip(window: *Window, a: *const wlr.Box, b: *const wlr.Box) void
+@@ -1182,6 +1193,52 @@ fn applySurfaceClip(window: *Window, a: *const wlr.Box, b: *const wlr.Box) void
      if (!window.surfaces.tree.children.empty()) {
          window.surfaces.tree.node.subsurfaceTreeSetClip(&surface_clip);
      }
@@ -664,10 +669,14 @@ index 84795a1..8c059e2 100644
 +            return;
 +        };
 +        created.node.placeBelow(&window.surfaces.tree.node);
-+        created.setOnlyBlurBottomLayer(!BackgroundEffect.live_window_blur);
 +        window.blur = created;
 +        break :create created;
 +    };
++    blur.setOnlyBlurBottomLayer(switch (BackgroundEffect.window_blur) {
++        .cached => true,
++        .live => false,
++        .auto => @as(u32, @bitCast(window.wm_requested.tiled)) != 0,
++    });
 +    blur.setSize(box.width, box.height);
 +    blur.node.setPosition(box.x, box.y);
 +    blur.node.setEnabled(true);
@@ -692,7 +701,7 @@ index 84795a1..8c059e2 100644
  
  /// Returns null if the window is currently being destroyed and no longer has
 diff --git a/river/main.zig b/river/main.zig
-index 5ee24b0..0910beb 100644
+index 5ee24b0..454d57c 100644
 --- a/river/main.zig
 +++ b/river/main.zig
 @@ -18,6 +18,7 @@ const flags = @import("flags");
@@ -703,17 +712,13 @@ index 5ee24b0..0910beb 100644
  const Server = @import("Server.zig");
  
  const io = Io.Threaded.global_single_threaded.io();
-@@ -144,6 +145,15 @@ pub fn main(init: std.process.Init.Minimal) anyerror!void {
+@@ -144,6 +145,11 @@ pub fn main(init: std.process.Init.Minimal) anyerror!void {
          .warn, .err => .err,
      });
  
 +    if (init.environ.getPosix("RIVER_SCENEFX_BLUR")) |mode| {
-+        BackgroundEffect.live_window_blur = if (mem.eql(u8, mode, "live"))
-+            true
-+        else if (mem.eql(u8, mode, "cached"))
-+            false
-+        else
-+            fatal("invalid RIVER_SCENEFX_BLUR '{s}', use live or cached", .{mode});
++        BackgroundEffect.window_blur = std.meta.stringToEnum(BackgroundEffect.WindowBlur, mode) orelse
++            fatal("invalid RIVER_SCENEFX_BLUR '{s}', use auto, cached or live", .{mode});
 +    }
 +
      try server.init(runtime_xwayland);
