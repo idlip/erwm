@@ -154,8 +154,11 @@ moving it to this tab changes nothing."
 
 (ert-deftest erwm-utils-test-terminal ()
   "The terminal runs the kitty command with the colours, or eshell without kitty.
-Only the command's first word must be a program."
+Only the command's first word must be a program.  Starting kitty
+makes theme changes recolour it."
   (let ((erwm-utils-terminal-command "kitty --config /tmp/kitty.conf")
+        (enable-theme-functions nil)
+        (disable-theme-functions nil)
         (runs nil)
         (found nil))
     (cl-letf (((symbol-function 'erwm-utils-run)
@@ -172,6 +175,8 @@ Only the command's first word must be a program."
       (cl-letf (((symbol-function 'executable-find) #'ignore))
         (erwm-utils-terminal)))
     (should (equal found '("kitty")))
+    (should (equal enable-theme-functions '(erwm-utils--recolor-terminals)))
+    (should (equal disable-theme-functions '(erwm-utils--recolor-terminals)))
     (should (equal runs `((eshell t)
                           (run ,(mapconcat
                                  #'identity
@@ -180,6 +185,34 @@ Only the command's first word must be a program."
                                                '("-o" "foreground=#ffffff"
                                                  "--listen-on=unix:/run/kitty-{kitty_pid}")))
                                  " ")))))))
+
+(ert-deftest erwm-utils-test-terminal-recolor-reaches-each-kitty-socket ()
+  "A theme change sends the palette to each kitty with a socket, null for none.
+A kitty that erwm did not start has no socket and is left alone."
+  (let ((runtime (make-temp-file "erwm-runtime-" t))
+        (buffers nil)
+        (sent nil))
+    (unwind-protect
+        (with-environment-variables (("XDG_RUNTIME_DIR" runtime))
+          (make-directory (expand-file-name "erwm" runtime))
+          (write-region "" nil (expand-file-name "erwm/kitty-1" runtime))
+          (pcase-dolist (`(,app-id . ,pid) '(("kitty" . 1) ("kitty" . 2) ("foot" . 1)))
+            (with-current-buffer (generate-new-buffer "app")
+              (setq erwm--app (erwm--window-create :app-id app-id :pid pid))
+              (push (current-buffer) buffers)))
+          (cl-letf (((symbol-function 'erwm-utils--terminal-palette)
+                     (lambda () '(("foreground" . #xffffff)
+                                  ("selection_foreground"))))
+                    ((symbol-function 'erwm-utils--kitty-send)
+                     (lambda (buffer command payload _callback)
+                       (push (list (erwm-app-pid buffer) command payload) sent))))
+            (erwm-utils--recolor-terminals 'modus-vivendi))
+          (should (equal sent '((1 "set-colors"
+                                   ((colors (foreground . #xffffff)
+                                            (selection_foreground . :null))
+                                    (all . t) (configured . t)))))))
+      (mapc #'kill-buffer buffers)
+      (delete-directory runtime t))))
 
 (ert-deftest erwm-utils-test-terminal-control-is-private ()
   "kitty listens on a socket per pid in a 0700 directory, socket requests only.

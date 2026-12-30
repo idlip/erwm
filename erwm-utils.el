@@ -134,16 +134,20 @@ It starts in `default-directory', or in home when that is remote."
 
 ;;;###autoload
 (defun erwm-utils-terminal ()
-  "Start kitty with the Emacs colours, or a new eshell when kitty is missing."
+  "Start kitty with the Emacs colours, or a new eshell when kitty is missing.
+From then on, a theme change recolours each kitty it started."
   (interactive)
   (if (executable-find (car (split-string-shell-command
                              erwm-utils-terminal-command)))
-      (erwm-utils-run (mapconcat #'identity
-                                 (cons erwm-utils-terminal-command
-                                       (mapcar #'shell-quote-argument
-                                               (append (erwm-utils--terminal-colors)
-                                                       (erwm-utils--kitty-control))))
-                                 " "))
+      (progn
+        (add-hook 'enable-theme-functions #'erwm-utils--recolor-terminals)
+        (add-hook 'disable-theme-functions #'erwm-utils--recolor-terminals)
+        (erwm-utils-run (mapconcat #'identity
+                                   (cons erwm-utils-terminal-command
+                                         (mapcar #'shell-quote-argument
+                                                 (append (erwm-utils--terminal-colors)
+                                                         (erwm-utils--kitty-control))))
+                                   " ")))
     (eshell t)))
 
 (defun erwm-utils--kitty-socket (pid)
@@ -211,35 +215,50 @@ No regexp: a scrollback of a few hundred KB overflows the regexp stack."
       (user-error "kitty: %s" (alist-get 'error reply)))
     (alist-get 'data reply)))
 
-(defun erwm-utils--kitty-color (key color)
-  "Return kitty arguments that set KEY to the Emacs COLOR, or to none for nil."
-  (list "-o" (concat key "="
-                     (if color
-                         (apply #'format "#%02x%02x%02x"
-                                (mapcar (lambda (value) (/ value 256))
-                                        (or (color-values color)
-                                            (user-error "No colour %s for kitty"
-                                                        color))))
-                       "none"))))
+(defun erwm-utils--color-number (color)
+  "Return the Emacs COLOR as a 24-bit RGB number, or nil for nil."
+  (when color
+    (cl-reduce (lambda (number value) (+ (* number 256) (/ value 256)))
+               (or (color-values color) (user-error "No colour %s for kitty" color))
+               :initial-value 0)))
+
+(defun erwm-utils--terminal-palette ()
+  "Return (KEY . RGB) for kitty from the default, cursor, region and ANSI faces.
+RGB is nil where kitty should keep the text's own colour."
+  (mapcar (lambda (entry)
+            (cons (car entry) (erwm-utils--color-number (cdr entry))))
+          `(("foreground" . ,(face-foreground 'default nil t))
+            ("background" . ,(face-background 'default nil t))
+            ("cursor" . ,(face-background 'cursor nil t))
+            ("selection_foreground" . ,(face-foreground 'region nil t))
+            ("selection_background" . ,(face-background 'region nil t))
+            ,@(cl-loop for name in '("black" "red" "green" "yellow"
+                                     "blue" "magenta" "cyan" "white")
+                       for index from 0
+                       collect (cons (format "color%d" index)
+                                     (face-foreground
+                                      (intern (concat "ansi-color-" name)) nil 'default))
+                       collect (cons (format "color%d" (+ 8 index))
+                                     (face-foreground
+                                      (intern (concat "ansi-color-bright-" name))
+                                      nil 'default))))))
 
 (defun erwm-utils--terminal-colors ()
-  "Return kitty arguments for the default, cursor, region and ANSI face colours."
-  (append (erwm-utils--kitty-color "foreground" (face-foreground 'default nil t))
-          (erwm-utils--kitty-color "background" (face-background 'default nil t))
-          (erwm-utils--kitty-color "cursor" (face-background 'cursor nil t))
-          (erwm-utils--kitty-color "selection_foreground" (face-foreground 'region nil t))
-          (erwm-utils--kitty-color "selection_background" (face-background 'region nil t))
-          (cl-loop for name in '("black" "red" "green" "yellow"
-                                 "blue" "magenta" "cyan" "white")
-                   for index from 0
-                   append (erwm-utils--kitty-color
-                           (format "color%d" index)
-                           (face-foreground (intern (concat "ansi-color-" name))
-                                            nil 'default))
-                   append (erwm-utils--kitty-color
-                           (format "color%d" (+ 8 index))
-                           (face-foreground (intern (concat "ansi-color-bright-" name))
-                                            nil 'default)))))
+  "Return kitty -o arguments for `erwm-utils--terminal-palette'."
+  (cl-loop for (key . rgb) in (erwm-utils--terminal-palette)
+           append (list "-o" (concat key "=" (if rgb (format "#%06x" rgb) "none")))))
+
+(defun erwm-utils--recolor-terminals (&rest _)
+  "Give each kitty from `erwm-utils-terminal' the colours of the theme now.
+For the theme hooks; kitty also drops colours its programs set."
+  (let ((colors (cl-loop for (key . rgb) in (erwm-utils--terminal-palette)
+                         collect (cons (intern key) (or rgb :null)))))
+    (dolist (buffer (buffer-list))
+      (when (and (equal (erwm-app-id buffer) "kitty")
+                 (file-exists-p (erwm-utils--kitty-socket (erwm-app-pid buffer))))
+        (erwm-utils--kitty-send buffer "set-colors"
+                                `((colors . ,colors) (all . t) (configured . t))
+                                #'ignore)))))
 
 (defvar-local erwm-utils--terminal-shell nil
   "Pid of the shell that this kitty buffer runs.")
