@@ -173,6 +173,43 @@ It starts in `default-directory', or in home when that is remote."
                            (face-foreground (intern (concat "ansi-color-bright-" name))
                                             nil 'default)))))
 
+(defvar-local erwm-utils--terminal-shell nil
+  "Pid of the shell that this kitty buffer runs.")
+
+(defun erwm-utils--process-stat (pid)
+  "Return the fields of /proc/PID/stat after the name: state, ppid and so on."
+  (with-temp-buffer
+    (ignore-error file-missing
+      (insert-file-contents-literally (format "/proc/%d/stat" pid))
+      (goto-char (point-max))
+      (search-backward ")")
+      (split-string (buffer-substring (+ 2 (point)) (point-max))))))
+
+(defun erwm-utils--terminal-shell-of (pid)
+  "Return the oldest child of PID on a terminal, or nil; reads all of /proc.
+kitty starts helpers without a terminal before the shell."
+  (let ((parent (number-to-string pid)))
+    (cl-loop for child in (list-system-processes)
+             for stat = (erwm-utils--process-stat child)
+             when (and (equal (nth 1 stat) parent) (not (equal (nth 4 stat) "0")))
+             minimize child)))
+
+(defun erwm-utils--follow-terminal-directory ()
+  "Set `default-directory' to the directory of this kitty's foreground job."
+  (when-let* ((shell (or erwm-utils--terminal-shell
+                         (setq erwm-utils--terminal-shell
+                               (erwm-utils--terminal-shell-of (erwm-app-pid)))))
+              (job (nth 5 (erwm-utils--process-stat shell)))
+              (directory (file-symlink-p (format "/proc/%s/cwd" job))))
+    (setq default-directory (file-name-as-directory directory))))
+
+;;;###autoload
+(defun erwm-utils-terminal-track-directory ()
+  "Make a kitty buffer follow its shell's directory; for `erwm-app-mode-hook'.
+It matches the app id, as nixpkgs runs kitty as .kitty-wrapped."
+  (when (and (equal (erwm-app-id) "kitty") (erwm-app-pid))
+    (add-hook 'pre-command-hook #'erwm-utils--follow-terminal-directory nil t)))
+
 (defun erwm-utils-command (command)
   "Return an interactive command that runs the shell COMMAND with `erwm-utils-run'."
   (lambda ()

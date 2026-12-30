@@ -204,6 +204,46 @@ A region without a foreground keeps the text colour (none)."
                            "color1=#ff0000" "color14=#00ffff"))
           (should (member setting arguments)))))))
 
+(ert-deftest erwm-utils-test-terminal-tracks-only-kitty ()
+  "Only a buffer with the app id kitty follows its shell's directory."
+  (dolist (case '(("kitty" . t) ("foot" . nil)))
+    (with-temp-buffer
+      (setq erwm--app (erwm--window-create :app-id (car case) :pid 4242))
+      (erwm-utils-terminal-track-directory)
+      (should (eq (and (memq #'erwm-utils--follow-terminal-directory
+                             pre-command-hook)
+                       t)
+                  (cdr case))))))
+
+(ert-deftest erwm-utils-test-terminal-follows-the-shell-directory ()
+  "A kitty buffer takes the directory its shell moved to.
+Emacs stands in for kitty: the shell is its child on a pty, after a
+helper without a terminal, as kitty starts kitten __atexit__ first."
+  (let* ((helper (make-process :name "erwm-test-helper" :connection-type 'pipe
+                               :noquery t :sentinel #'ignore
+                               :command '("sleep" "30")))
+         (start (make-temp-file "erwm-start-" t))
+         (moved (make-temp-file "erwm-moved-" t))
+         (ready nil)
+         (shell (let ((default-directory (file-name-as-directory start)))
+                  (make-process
+                   :name "erwm-test-shell" :connection-type 'pty :noquery t
+                   :sentinel #'ignore :filter (lambda (_ _) (setq ready t))
+                   :command (list "sh" "-c" (format "cd %s && echo moved && exec sleep 30"
+                                                    (shell-quote-argument moved)))))))
+    (unwind-protect
+        (with-temp-buffer
+          (with-timeout (5 (error "The shell did not move"))
+            (while (not ready) (accept-process-output shell 0.1)))
+          (setq erwm--app (erwm--window-create :pid (emacs-pid)))
+          (erwm-utils--follow-terminal-directory)
+          (should (equal (file-truename default-directory)
+                         (file-name-as-directory (file-truename moved)))))
+      (delete-process shell)
+      (delete-process helper)
+      (delete-directory start)
+      (delete-directory moved))))
+
 (ert-deftest erwm-utils-test-command-runs-a-shell-command ()
   "A command made from a shell string runs it and documents it."
   (let ((runs nil)
