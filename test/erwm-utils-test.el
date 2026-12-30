@@ -115,9 +115,9 @@ the annotation of Foot."
                     "foot -e htop"))
      (should-error (erwm-utils-test--launch "" nil) :type 'user-error))))
 
-(ert-deftest erwm-utils-test-run-uses-home-and-systemd-scope ()
-  "An app starts from home, in a systemd scope when systemd-run exists."
-  (let ((default-directory "/nonexistent/")
+(ert-deftest erwm-utils-test-run-uses-this-directory-and-systemd-scope ()
+  "An app starts in `default-directory', in a systemd scope when systemd-run exists."
+  (let ((default-directory "/somewhere/")
         runs)
     (cl-letf (((symbol-function 'make-process)
                (lambda (&rest arguments)
@@ -128,10 +128,10 @@ the annotation of Foot."
       (cl-letf (((symbol-function 'executable-find) (lambda (_) "/bin/x")))
         (erwm-utils-run "foot")))
     (should (equal runs
-                   `((,(expand-file-name "~/")
+                   '(("/somewhere/"
                       ("systemd-run" "--user" "--scope" "--quiet"
                        "--slice=app.slice" "--" "sh" "-c" "foot"))
-                     (,(expand-file-name "~/") ("sh" "-c" "foot")))))))
+                     ("/somewhere/" ("sh" "-c" "foot")))))))
 
 (ert-deftest erwm-utils-test-move-to-tab ()
   "Moving a buffer to another tab shows it there and keeps this tab;

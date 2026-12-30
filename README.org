@@ -509,7 +509,7 @@ The patch is not part of river. Report its problems to erwm, never to river.
 | =erwm-utils-edit=              | edit the focused app's text field, or its selection, in a buffer; =C-c C-c= sends, =C-c C-k= drops   |
 | =erwm-utils-act=               | run =embark-act= on an app's selection (needs Embark)                                              |
 | =erwm-utils-consult-source=    | a =consult-buffer= source of app buffers, shown with the narrow key =a=                              |
-| =erwm-utils-run=               | run a shell command from home, in its own systemd scope when =systemd-run= exists                  |
+| =erwm-utils-run=               | run a shell command in =default-directory=, in its own systemd scope when =systemd-run= exists     |
 | =erwm-utils-command=           | turn a shell command into a key command; =C-h k= on the key shows the command                      |
 
 Apps from the launcher, open-with and =erwm-utils-run= run in their own systemd scope, so they outlive an Emacs restart. Typed text that matches no app runs as a shell command. =erwm-utils-open-with= needs =xdg-mime= (xdg-utils) for files. Password fields are never edited.

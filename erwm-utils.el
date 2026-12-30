@@ -102,14 +102,14 @@
     (nreverse programs)))
 
 (defun erwm-utils-run (command)
-  "Run the shell COMMAND from home, in its own systemd scope when possible."
-  (let ((default-directory (expand-file-name "~/")))
-    (make-process :name "erwm-utils-launch" :noquery t :connection-type 'pipe
-                  :sentinel #'ignore
-                  :command (append (and (executable-find "systemd-run")
-                                        '("systemd-run" "--user" "--scope"
-                                          "--quiet" "--slice=app.slice" "--"))
-                                   (list "sh" "-c" command)))))
+  "Run the shell COMMAND in its own systemd scope when possible.
+It starts in `default-directory', or in home when that is remote."
+  (make-process :name "erwm-utils-launch" :noquery t :connection-type 'pipe
+                :sentinel #'ignore
+                :command (append (and (executable-find "systemd-run")
+                                      '("systemd-run" "--user" "--scope"
+                                        "--quiet" "--slice=app.slice" "--"))
+                                 (list "sh" "-c" command))))
 
 ;;;###autoload
 (defun erwm-utils-move-to-tab (tab-number)
