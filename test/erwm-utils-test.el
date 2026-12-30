@@ -216,6 +216,33 @@ A kitty that erwm did not start has no socket and is left alone."
       (mapc #'kill-buffer buffers)
       (delete-directory runtime t))))
 
+(ert-deftest erwm-utils-test-terminal-run-holds-kitty-open ()
+  "A command runs through the shell in a kitty that stays open after it.
+In a project, it runs in the project's root.  A blank command, or no
+kitty, is an error."
+  (let ((shell-file-name "/bin/sh")
+        (shell-command-switch "-c")
+        (enable-theme-functions nil)
+        (disable-theme-functions nil)
+        (erwm-app-mode-hook nil)
+        (default-directory "/elsewhere/")
+        runs)
+    (cl-letf (((symbol-function 'erwm-utils-run)
+               (lambda (command) (push (list default-directory command) runs)))
+              ((symbol-function 'erwm-utils--terminal-colors) #'ignore)
+              ((symbol-function 'erwm-utils--kitty-control) #'ignore)
+              ((symbol-function 'project-current) (lambda (_) 'project))
+              ((symbol-function 'project-root) (lambda (_) "/project/")))
+      (cl-letf (((symbol-function 'executable-find) (lambda (_) "/bin/kitty")))
+        (erwm-utils-terminal-run "make test")
+        (erwm-utils-terminal-project-run "make test")
+        (should-error (erwm-utils-terminal-run " ") :type 'user-error))
+      (cl-letf (((symbol-function 'executable-find) #'ignore))
+        (should-error (erwm-utils-terminal-run "make test") :type 'user-error)))
+    (let ((command (concat "kitty --hold /bin/sh -c "
+                           (shell-quote-argument "make test"))))
+      (should (equal runs `(("/project/" ,command) ("/elsewhere/" ,command)))))))
+
 (ert-deftest erwm-utils-test-terminal-control-is-private ()
   "kitty listens on a socket per pid in a 0700 directory, socket requests only.
 A wider directory is an error."

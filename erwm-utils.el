@@ -134,23 +134,62 @@ It starts in `default-directory', or in home when that is remote."
 
 ;;;###autoload
 (defun erwm-utils-terminal ()
-  "Start kitty with the Emacs colours, or a new eshell when kitty is missing.
-From then on, a theme change recolours each kitty it started, and
-kitty buffers follow their shell's directory."
+  "Start kitty with the Emacs colours, or a new eshell when kitty is missing."
   (interactive)
-  (if (executable-find (car (split-string-shell-command
-                             erwm-utils-terminal-command)))
-      (progn
-        (add-hook 'enable-theme-functions #'erwm-utils--recolor-terminals)
-        (add-hook 'disable-theme-functions #'erwm-utils--recolor-terminals)
-        (add-hook 'erwm-app-mode-hook #'erwm-utils-terminal-track-directory)
-        (erwm-utils-run (mapconcat #'identity
-                                   (cons erwm-utils-terminal-command
-                                         (mapcar #'shell-quote-argument
-                                                 (append (erwm-utils--terminal-colors)
-                                                         (erwm-utils--kitty-control))))
-                                   " ")))
+  (if (erwm-utils--kitty-found-p)
+      (erwm-utils--start-kitty nil)
     (eshell t)))
+
+(defvar erwm-utils--terminal-run-history nil
+  "Commands run with `erwm-utils-terminal-run'.")
+
+;;;###autoload
+(defun erwm-utils-terminal-run (command)
+  "Run shell COMMAND in a new kitty, which stays open at a shell after it.
+As `compile', in a terminal; `erwm-utils-terminal-scrollback' brings
+the output to Emacs."
+  (interactive (list (read-shell-command "Run in kitty: " nil
+                                         'erwm-utils--terminal-run-history)))
+  (when (string-blank-p command) (user-error "No command given"))
+  (unless (erwm-utils--kitty-found-p)
+    (user-error "No kitty: %s" erwm-utils-terminal-command))
+  (erwm-utils--start-kitty (list "--hold" shell-file-name shell-command-switch command)))
+
+(declare-function project-root "project" (project))
+
+;;;###autoload
+(defun erwm-utils-terminal-project ()
+  "Start kitty in the current project's root, as `project-shell' does."
+  (interactive)
+  (let ((default-directory (project-root (project-current t))))
+    (erwm-utils-terminal)))
+
+;;;###autoload
+(defun erwm-utils-terminal-project-run (command)
+  "Run shell COMMAND in a new kitty in the current project's root."
+  (interactive (list (read-shell-command "Run in project kitty: " nil
+                                         'erwm-utils--terminal-run-history)))
+  (let ((default-directory (project-root (project-current t))))
+    (erwm-utils-terminal-run command)))
+
+(defun erwm-utils--kitty-found-p ()
+  "Return non-nil when the first word of `erwm-utils-terminal-command' runs."
+  (executable-find (car (split-string-shell-command erwm-utils-terminal-command))))
+
+(defun erwm-utils--start-kitty (program)
+  "Start kitty with the Emacs colours and a socket, running PROGRAM, a list.
+PROGRAM nil runs the shell.  From then on, a theme change recolours
+each kitty started here, and kitty buffers follow their shell's directory."
+  (add-hook 'enable-theme-functions #'erwm-utils--recolor-terminals)
+  (add-hook 'disable-theme-functions #'erwm-utils--recolor-terminals)
+  (add-hook 'erwm-app-mode-hook #'erwm-utils-terminal-track-directory)
+  (erwm-utils-run (mapconcat #'identity
+                             (cons erwm-utils-terminal-command
+                                   (mapcar #'shell-quote-argument
+                                           (append (erwm-utils--terminal-colors)
+                                                   (erwm-utils--kitty-control)
+                                                   program)))
+                             " ")))
 
 (defun erwm-utils--kitty-socket (pid)
   "Return the remote control socket of kitty PID, in erwm's private directory."
