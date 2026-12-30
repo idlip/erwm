@@ -162,6 +162,53 @@ kitty refuses peers of another uid; the 0700 directory refuses them too."
     (list "-o" "allow_remote_control=socket-only"
           (concat "--listen-on=unix:" socket))))
 
+(defconst erwm-utils--kitty-prefix "\eP@kitty-cmd"
+  "Start of each remote control message; ESC \\ ends it.")
+
+(defconst erwm-utils--kitty-version [0 49 0]
+  "Version erwm gives kitty, which refuses a client with a newer major.minor.")
+
+(defun erwm-utils--kitty-send (buffer command payload callback)
+  "Send COMMAND with PAYLOAD to the kitty of BUFFER; CALLBACK gets its data."
+  (let ((process (make-network-process
+                  :name "erwm-kitty" :family 'local :noquery t
+                  :service (erwm-utils--kitty-socket (erwm-app-pid buffer))
+                  :buffer (generate-new-buffer " *erwm-kitty*" t)
+                  :coding '(utf-8 . binary)
+                  :sentinel #'erwm-utils--kitty-answer)))
+    (process-put process :callback callback)
+    (process-put process :timer (run-with-timer 5 nil #'delete-process process))
+    (process-send-string process
+                         (concat erwm-utils--kitty-prefix
+                                 (json-serialize
+                                  `((cmd . ,command)
+                                    (version . ,erwm-utils--kitty-version)
+                                    (payload . ,payload)))
+                                 "\e\\"))
+    (process-send-eof process)))
+
+(defun erwm-utils--kitty-answer (process _event)
+  "Pass the data of kitty's answer on PROCESS to its callback once it closes."
+  (unless (process-live-p process)
+    (cancel-timer (process-get process :timer))
+    (funcall (process-get process :callback)
+             (erwm-utils--kitty-data
+              (with-current-buffer (process-buffer process)
+                (prog1 (buffer-string) (kill-buffer)))))))
+
+(defun erwm-utils--kitty-data (answer)
+  "Return the data of kitty's framed ANSWER, or signal its error.
+No regexp: a scrollback of a few hundred KB overflows the regexp stack."
+  (unless (and (string-prefix-p erwm-utils--kitty-prefix answer)
+               (string-suffix-p "\e\\" answer))
+    (user-error "No answer from kitty"))
+  (let ((reply (json-parse-string
+                (substring answer (length erwm-utils--kitty-prefix) -2)
+                :object-type 'alist :false-object nil :null-object nil)))
+    (unless (alist-get 'ok reply)
+      (user-error "kitty: %s" (alist-get 'error reply)))
+    (alist-get 'data reply)))
+
 (defun erwm-utils--kitty-color (key color)
   "Return kitty arguments that set KEY to the Emacs COLOR, or to none for nil."
   (list "-o" (concat key "="

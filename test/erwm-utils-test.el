@@ -225,6 +225,55 @@ A region without a foreground keeps the text colour (none)."
                            "color1=#ff0000" "color14=#00ffff"))
           (should (member setting arguments)))))))
 
+(ert-deftest erwm-utils-test-kitty-send-round-trip ()
+  "A command reaches the socket of the buffer's kitty framed as JSON.
+The callback gets the data of the answer once kitty closes."
+  (let* ((runtime (make-temp-file "erwm-runtime-" t))
+         (request nil)
+         (data nil)
+         (server (progn
+                   (make-directory (expand-file-name "erwm" runtime))
+                   (make-network-process
+                    :name "erwm-test-kitty" :server t :family 'local :noquery t
+                    :service (expand-file-name "erwm/kitty-4242" runtime)
+                    :coding 'binary
+                    :filter (lambda (process chunk)
+                              (setq request (concat request chunk))
+                              (when (string-suffix-p "\e\\" request)
+                                (process-send-string
+                                 process
+                                 "\eP@kitty-cmd{\"ok\": true, \"data\": \"caf\\u00e9\"}\e\\")
+                                (process-send-eof process)))))))
+    (unwind-protect
+        (with-environment-variables (("XDG_RUNTIME_DIR" runtime))
+          (with-temp-buffer
+            (setq erwm--app (erwm--window-create :pid 4242))
+            (erwm-utils--kitty-send (current-buffer) "get-text" '((extent . "all"))
+                                    (lambda (answer) (setq data answer))))
+          (with-timeout (5 (error "kitty's answer did not arrive"))
+            (while (not data) (accept-process-output nil 0.05)))
+          (should (equal data "café"))
+          (should (string-match (rx bos "\eP@kitty-cmd" (group (* anychar)) "\e\\" eos)
+                                request))
+          (should (equal (json-parse-string (match-string 1 request) :object-type 'alist)
+                         '((cmd . "get-text") (version . [0 49 0])
+                           (payload (extent . "all"))))))
+      (delete-process server)
+      (delete-directory runtime t))))
+
+(ert-deftest erwm-utils-test-kitty-data-fails-loudly ()
+  "An answer with ok false, or without the frame, is an error.
+A large answer, as a TUI's scrollback, is read whole."
+  (should (equal (erwm-utils--kitty-data "\eP@kitty-cmd{\"ok\": true}\e\\") nil))
+  (let ((text (make-string 500000 ?x)))
+    (should (equal (erwm-utils--kitty-data
+                    (concat "\eP@kitty-cmd{\"ok\": true, \"data\": \"" text "\"}\e\\"))
+                   text)))
+  (should-error (erwm-utils--kitty-data
+                 "\eP@kitty-cmd{\"ok\": false, \"error\": \"No window\"}\e\\")
+                :type 'user-error)
+  (should-error (erwm-utils--kitty-data "") :type 'user-error))
+
 (ert-deftest erwm-utils-test-terminal-tracks-only-kitty ()
   "Only a buffer with the app id kitty follows its shell's directory."
   (dolist (case '(("kitty" . t) ("foot" . nil)))
