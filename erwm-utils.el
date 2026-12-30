@@ -139,9 +139,28 @@ It starts in `default-directory', or in home when that is remote."
       (erwm-utils-run (mapconcat #'identity
                                  (cons erwm-utils-terminal-command
                                        (mapcar #'shell-quote-argument
-                                               (erwm-utils--terminal-colors)))
+                                               (append (erwm-utils--terminal-colors)
+                                                       (erwm-utils--kitty-control))))
                                  " "))
     (eshell t)))
+
+(defun erwm-utils--kitty-socket (pid)
+  "Return the remote control socket of kitty PID, in erwm's private directory."
+  (expand-file-name (format "erwm/kitty-%s" pid)
+                    (or (getenv "XDG_RUNTIME_DIR")
+                        (user-error "XDG_RUNTIME_DIR is not set"))))
+
+(defun erwm-utils--kitty-control ()
+  "Return kitty arguments that open remote control on a socket for this user only.
+kitty refuses peers of another uid; the 0700 directory refuses them too."
+  (let* ((socket (erwm-utils--kitty-socket "{kitty_pid}"))
+         (directory (file-name-directory socket)))
+    (with-file-modes #o700
+      (make-directory directory t))
+    (unless (= (file-modes directory) #o700)
+      (user-error "%s must have mode 700 for kitty's socket" directory))
+    (list "-o" "allow_remote_control=socket-only"
+          (concat "--listen-on=unix:" socket))))
 
 (defun erwm-utils--kitty-color (key color)
   "Return kitty arguments that set KEY to the Emacs COLOR, or to none for nil."

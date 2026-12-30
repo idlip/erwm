@@ -163,7 +163,9 @@ Only the command's first word must be a program."
               ((symbol-function 'eshell)
                (lambda (new) (push (list 'eshell new) runs)))
               ((symbol-function 'erwm-utils--terminal-colors)
-               (lambda () '("-o" "foreground=#ffffff"))))
+               (lambda () '("-o" "foreground=#ffffff")))
+              ((symbol-function 'erwm-utils--kitty-control)
+               (lambda () '("--listen-on=unix:/run/kitty-{kitty_pid}"))))
       (cl-letf (((symbol-function 'executable-find)
                  (lambda (program) (push program found))))
         (erwm-utils-terminal))
@@ -171,9 +173,28 @@ Only the command's first word must be a program."
         (erwm-utils-terminal)))
     (should (equal found '("kitty")))
     (should (equal runs `((eshell t)
-                          (run ,(concat "kitty --config /tmp/kitty.conf -o "
-                                        (shell-quote-argument
-                                         "foreground=#ffffff"))))))))
+                          (run ,(mapconcat
+                                 #'identity
+                                 (cons "kitty --config /tmp/kitty.conf"
+                                       (mapcar #'shell-quote-argument
+                                               '("-o" "foreground=#ffffff"
+                                                 "--listen-on=unix:/run/kitty-{kitty_pid}")))
+                                 " ")))))))
+
+(ert-deftest erwm-utils-test-terminal-control-is-private ()
+  "kitty listens on a socket per pid in a 0700 directory, socket requests only.
+A wider directory is an error."
+  (let ((runtime (make-temp-file "erwm-runtime-" t)))
+    (unwind-protect
+        (with-environment-variables (("XDG_RUNTIME_DIR" runtime))
+          (should (equal (erwm-utils--kitty-control)
+                         (list "-o" "allow_remote_control=socket-only"
+                               (concat "--listen-on=unix:" runtime
+                                       "/erwm/kitty-{kitty_pid}"))))
+          (should (= (file-modes (expand-file-name "erwm" runtime)) #o700))
+          (set-file-modes (expand-file-name "erwm" runtime) #o755)
+          (should-error (erwm-utils--kitty-control) :type 'user-error))
+      (delete-directory runtime t))))
 
 (ert-deftest erwm-utils-test-terminal-takes-the-theme-colors ()
   "kitty gets the colours of the default, cursor, region and ANSI faces.
