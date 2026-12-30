@@ -40,7 +40,7 @@ With river 0.5 installed, this opens erwm in a window inside the current Wayland
 git clone https://github.com/idlip/erwm && river -c "emacs -Q -L $PWD/erwm --eval \"(progn (require 'erwm) (erwm-mode 1))\"; kill \$PPID"
 #+end_src
 
-Then press =s-RET= for a terminal (=$TERMINAL=, or eshell when it is unset), or =s-d= for an app. The app opens as a buffer in the selected window, and =C-x 2=, =C-x b= and =C-x 0= work on it as on any buffer. Inside another desktop, erwm leaves that desktop's session alone (see [[#session-setup][Session setup]]). =C-x C-c= ends the try.
+Then press =s-RET= for a terminal (kitty in the buffer's directory, or eshell without kitty), or =s-d= for an app. The app opens as a buffer in the selected window, and =C-x 2=, =C-x b= and =C-x 0= work on it as on any buffer. Inside another desktop, erwm leaves that desktop's session alone (see [[#session-setup][Session setup]]). =C-x C-c= ends the try.
 
 * Requirements
 
@@ -243,7 +243,7 @@ Keys take effect at the next start of =erwm-mode=. A key river cannot send, such
 | =S-s-q=                | =kill-current-buffer=             | close the app or buffer                       |
 | =S-s-e=                | =save-buffers-kill-emacs=         | end the session, after a question             |
 | =s-y=                  | =yank-from-kill-ring=             | choose a kill and insert it, also into an app |
-| =s-RET=                | =erwm-utils-terminal=             | =$TERMINAL=, or eshell when it is unset         |
+| =s-RET=                | =erwm-utils-terminal=             | kitty in this directory, or eshell without kitty |
 | =s-d=                  | =erwm-utils-launch=               | run an app                                    |
 | =s-s=                  | =erwm-utils-scratchpad-toggle=    | floating scratchpad                           |
 | =s-e=                  | =erwm-utils-edit=                 | edit the focused text field in Emacs          |
@@ -500,7 +500,7 @@ The patch is not part of river. Report its problems to erwm, never to river.
 | Command or function          | Does                                                                                             |
 |------------------------------+--------------------------------------------------------------------------------------------------|
 | =erwm-utils-launch=            | run a desktop app with =completing-read=; with a prefix, also app actions and =PATH= programs        |
-| =erwm-utils-terminal=          | start =$TERMINAL=, or a new eshell when it is unset                                                |
+| =erwm-utils-terminal=          | start kitty with the colours of the Emacs theme, or a new eshell when kitty is missing             |
 | =erwm-utils-move-to-tab=       | move this window's buffer to the tab of the key's digit (=S-s-1= to =S-s-9=), and stay on this tab   |
 | =erwm-utils-open-with=         | open a file or URL in an app chosen from those that open its type; in dired, the file at point   |
 | =erwm-utils-media-play-pause=  | play or pause the media player over D-Bus (MPRIS), no playerctl; =-next= and =-previous= skip        |
@@ -668,6 +668,7 @@ erwm learned from other projects, and credits them in its docstrings: [[https://
 | =erwm-app-decorations=           | nil                                           | for new windows        |
 | =erwm-utils-scratchpad=          | =*scratch*=                                     | at once                |
 | =erwm-utils-scratchpad-function= | =get-scratch-buffer-create=                     | at once                |
+| =erwm-utils-terminal-command=    | ="kitty"=                                       | at once                |
 
 Face: =erwm-floating-border=. Keymap: =erwm-mode-map=. Hooks: =erwm-mode-hook=, =erwm-app-mode-hook=. Constant: =erwm-screen-share-command=.
 

@@ -124,13 +124,54 @@ It starts in `default-directory', or in home when that is remote."
       (pop-to-buffer-same-window buffer)
       (tab-bar-switch-to-recent-tab))))
 
+(defcustom erwm-utils-terminal-command "kitty"
+  "Shell command that starts kitty; erwm adds its own arguments after it."
+  :type 'string
+  :group 'erwm
+  :package-version '(erwm . "0.2.0"))
+
 ;;;###autoload
 (defun erwm-utils-terminal ()
-  "Start the terminal that $TERMINAL names, or a new eshell when it is unset."
+  "Start kitty with the Emacs colours, or a new eshell when kitty is missing."
   (interactive)
-  (if-let* ((terminal (getenv "TERMINAL")))
-      (erwm-utils-run terminal)
+  (if (executable-find (car (split-string-shell-command
+                             erwm-utils-terminal-command)))
+      (erwm-utils-run (mapconcat #'identity
+                                 (cons erwm-utils-terminal-command
+                                       (mapcar #'shell-quote-argument
+                                               (erwm-utils--terminal-colors)))
+                                 " "))
     (eshell t)))
+
+(defun erwm-utils--kitty-color (key color)
+  "Return kitty arguments that set KEY to the Emacs COLOR, or to none for nil."
+  (list "-o" (concat key "="
+                     (if color
+                         (apply #'format "#%02x%02x%02x"
+                                (mapcar (lambda (value) (/ value 256))
+                                        (or (color-values color)
+                                            (user-error "No colour %s for kitty"
+                                                        color))))
+                       "none"))))
+
+(defun erwm-utils--terminal-colors ()
+  "Return kitty arguments for the default, cursor, region and ANSI face colours."
+  (append (erwm-utils--kitty-color "foreground" (face-foreground 'default nil t))
+          (erwm-utils--kitty-color "background" (face-background 'default nil t))
+          (erwm-utils--kitty-color "cursor" (face-background 'cursor nil t))
+          (erwm-utils--kitty-color "selection_foreground" (face-foreground 'region nil t))
+          (erwm-utils--kitty-color "selection_background" (face-background 'region nil t))
+          (cl-loop for name in '("black" "red" "green" "yellow"
+                                 "blue" "magenta" "cyan" "white")
+                   for index from 0
+                   append (erwm-utils--kitty-color
+                           (format "color%d" index)
+                           (face-foreground (intern (concat "ansi-color-" name))
+                                            nil 'default))
+                   append (erwm-utils--kitty-color
+                           (format "color%d" (+ 8 index))
+                           (face-foreground (intern (concat "ansi-color-bright-" name))
+                                            nil 'default)))))
 
 (defun erwm-utils-command (command)
   "Return an interactive command that runs the shell COMMAND with `erwm-utils-run'."

@@ -153,17 +153,56 @@ moving it to this tab changes nothing."
       (kill-buffer buffer))))
 
 (ert-deftest erwm-utils-test-terminal ()
-  "The terminal command runs $TERMINAL, or a new eshell without it."
-  (let ((runs nil))
+  "The terminal runs the kitty command with the colours, or eshell without kitty.
+Only the command's first word must be a program."
+  (let ((erwm-utils-terminal-command "kitty --config /tmp/kitty.conf")
+        (runs nil)
+        (found nil))
     (cl-letf (((symbol-function 'erwm-utils-run)
                (lambda (command) (push (list 'run command) runs)))
               ((symbol-function 'eshell)
-               (lambda (new) (push (list 'eshell new) runs))))
-      (with-environment-variables (("TERMINAL" "foot"))
+               (lambda (new) (push (list 'eshell new) runs)))
+              ((symbol-function 'erwm-utils--terminal-colors)
+               (lambda () '("-o" "foreground=#ffffff"))))
+      (cl-letf (((symbol-function 'executable-find)
+                 (lambda (program) (push program found))))
         (erwm-utils-terminal))
-      (with-environment-variables (("TERMINAL" nil))
+      (cl-letf (((symbol-function 'executable-find) #'ignore))
         (erwm-utils-terminal)))
-    (should (equal runs '((eshell t) (run "foot"))))))
+    (should (equal found '("kitty")))
+    (should (equal runs `((eshell t)
+                          (run ,(concat "kitty --config /tmp/kitty.conf -o "
+                                        (shell-quote-argument
+                                         "foreground=#ffffff"))))))))
+
+(ert-deftest erwm-utils-test-terminal-takes-the-theme-colors ()
+  "kitty gets the colours of the default, cursor, region and ANSI faces.
+A region without a foreground keeps the text colour (none)."
+  (let ((colors '((default "#ffffff" . "#000000")
+                  (cursor nil . "#ff8000")
+                  (region nil . "#202020")
+                  (ansi-color-red "#ff0000")
+                  (ansi-color-bright-cyan "#00ffff"))))
+    (cl-letf (((symbol-function 'face-foreground)
+               (lambda (face &rest _)
+                 (car (alist-get face colors '("#808080")))))
+              ((symbol-function 'face-background)
+               (lambda (face &rest _) (cdr (alist-get face colors))))
+              ((symbol-function 'color-values)
+               (lambda (color)
+                 (mapcar (lambda (start)
+                           (* 257 (string-to-number
+                                   (substring color start (+ start 2)) 16)))
+                         '(1 3 5)))))
+      (let ((arguments (erwm-utils--terminal-colors)))
+        (should (= (length arguments) 42))
+        (should (cl-loop for (flag) on arguments by #'cddr
+                         always (equal flag "-o")))
+        (dolist (setting '("foreground=#ffffff" "background=#000000"
+                           "cursor=#ff8000" "selection_foreground=none"
+                           "selection_background=#202020" "color0=#808080"
+                           "color1=#ff0000" "color14=#00ffff"))
+          (should (member setting arguments)))))))
 
 (ert-deftest erwm-utils-test-command-runs-a-shell-command ()
   "A command made from a shell string runs it and documents it."
