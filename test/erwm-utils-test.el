@@ -377,8 +377,8 @@ helper without a terminal, as kitty starts kitten __atexit__ first."
       (delete-directory moved))))
 
 (ert-deftest erwm-utils-test-terminal-text-asks-kitty-for-colours ()
-  "The text commands ask the buffer's kitty for an extent with colours.
-A buffer without kitty is an error."
+  "The text commands ask the buffer's kitty for an extent, with colours
+to show it and without to copy it.  A buffer without kitty is an error."
   (let (sent)
     (cl-letf (((symbol-function 'erwm-utils--kitty-send)
                (lambda (buffer command payload _callback)
@@ -388,9 +388,12 @@ A buffer without kitty is an error."
         (setq erwm--app (erwm--window-create :app-id "kitty" :pid 4242))
         (erwm-utils-terminal-scrollback)
         (erwm-utils-terminal-last-output)
+        (erwm-utils-terminal-copy-last-output)
         (setf (erwm--window-app-id erwm--app) "foot")
         (should-error (erwm-utils-terminal-scrollback) :type 'user-error)))
     (should (equal sent '(("kitty" "get-text"
+                           ((extent . "last_non_empty_output") (ansi . :false)))
+                          ("kitty" "get-text"
                            ((extent . "last_non_empty_output") (ansi . t)))
                           ("kitty" "get-text" ((extent . "all") (ansi . t))))))))
 
@@ -433,6 +436,26 @@ buffer and kitty shows again."
       (when (string-prefix-p "*kitty text*" (buffer-name))
         (kill-buffer))
       (kill-buffer kitty))))
+
+(ert-deftest erwm-utils-test-terminal-copy-last-output ()
+  "The last output goes to the kill ring without trailing blank lines.
+No output is an error."
+  (let ((kill-ring nil))
+    (erwm-utils--copy-terminal-text nil "one\ntwo\n\n")
+    (should (equal (car kill-ring) "one\ntwo"))
+    (should-error (erwm-utils--copy-terminal-text nil "\n") :type 'user-error)))
+
+(ert-deftest erwm-utils-test-eshell-kitty ()
+  "kitty in eshell runs its arguments in a new kitty, or starts one."
+  (let (calls)
+    (cl-letf (((symbol-function 'erwm-utils-terminal-run)
+               (lambda (command) (push (list 'run command) calls)))
+              ((symbol-function 'erwm-utils-terminal)
+               (lambda () (push '(terminal) calls))))
+      (should-not (eshell/kitty "claude" '("a b" 2)))
+      (eshell/kitty))
+    (should (equal calls `((terminal)
+                           (run ,(concat "claude " (shell-quote-argument "a b") " 2")))))))
 
 (ert-deftest erwm-utils-test-command-runs-a-shell-command ()
   "A command made from a shell string runs it and documents it."

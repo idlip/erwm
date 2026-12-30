@@ -353,6 +353,24 @@ kitty finds it through its shell integration."
   (erwm-utils--kitty-get-text "last_non_empty_output" t
                               #'erwm-utils--show-terminal-text))
 
+;;;###autoload
+(defun erwm-utils-terminal-copy-last-output ()
+  "Copy this kitty's last non-empty command output to the kill ring."
+  (interactive)
+  (erwm-utils--kitty-get-text "last_non_empty_output" nil
+                              #'erwm-utils--copy-terminal-text))
+
+;;;###autoload
+(defun eshell/kitty (&rest arguments)
+  "Run ARGUMENTS in a new kitty from eshell, or start kitty without them.
+It hides the kitty program in eshell; *kitty runs the program itself."
+  (if arguments
+      (erwm-utils-terminal-run
+       (mapconcat (lambda (argument) (shell-quote-argument (format "%s" argument)))
+                  (flatten-tree arguments) " "))
+    (erwm-utils-terminal))
+  nil)
+
 (defun erwm-utils--kitty-get-text (extent ansi function)
   "Ask this buffer's kitty for its EXTENT text, with colours when ANSI.
 FUNCTION gets the kitty buffer and the text."
@@ -362,6 +380,14 @@ FUNCTION gets the kitty buffer and the text."
     (erwm-utils--kitty-send kitty "get-text"
                             `((extent . ,extent) (ansi . ,(if ansi t :false)))
                             (lambda (text) (funcall function kitty text)))))
+
+(defun erwm-utils--copy-terminal-text (_kitty text)
+  "Put TEXT from kitty in the kill ring and say how many lines it has."
+  (let ((output (string-trim-right (or text (user-error "No window in this kitty")))))
+    (when (string-empty-p output)
+      (user-error "No output; kitty finds it through its shell integration"))
+    (kill-new output)
+    (message "Copied %d lines of kitty output" (length (split-string output "\n")))))
 
 (defvar-keymap erwm-utils-terminal-text-mode-map
   :parent special-mode-map
