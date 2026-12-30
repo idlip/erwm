@@ -31,6 +31,8 @@
 
 (require 'erwm)
 (require 'xdg)
+(require 'ansi-color)
+(require 'ansi-osc)
 
 (defun erwm-utils--desktop-files ()
   "Return every desktop file, the user's first."
@@ -275,6 +277,47 @@ kitty starts helpers without a terminal before the shell."
 It matches the app id, as nixpkgs runs kitty as .kitty-wrapped."
   (when (and (equal (erwm-app-id) "kitty") (erwm-app-pid))
     (add-hook 'pre-command-hook #'erwm-utils--follow-terminal-directory nil t)))
+
+;;;###autoload
+(defun erwm-utils-terminal-scrollback ()
+  "Show this kitty's scrollback, with its colours, in a read-only buffer."
+  (interactive)
+  (erwm-utils--terminal-text "all"))
+
+;;;###autoload
+(defun erwm-utils-terminal-last-output ()
+  "Show this kitty's last non-empty command output in a read-only buffer.
+kitty finds it through its shell integration."
+  (interactive)
+  (erwm-utils--terminal-text "last_non_empty_output"))
+
+(defun erwm-utils--terminal-text (extent)
+  "Ask this buffer's kitty for its EXTENT text with colours, then show it."
+  (unless (equal (erwm-app-id) "kitty")
+    (user-error "This buffer shows no kitty"))
+  (let ((kitty (current-buffer)))
+    (erwm-utils--kitty-send kitty "get-text" `((extent . ,extent) (ansi . t))
+                            (lambda (text)
+                              (erwm-utils--show-terminal-text kitty text)))))
+
+(defun erwm-utils--show-terminal-text (kitty text)
+  "Show TEXT of the KITTY buffer read-only, in kitty's directory.
+Colours and links become faces and buttons, file:line a jump."
+  (unless text (user-error "No window in this kitty"))
+  (let ((buffer (generate-new-buffer "*kitty text*")))
+    (with-current-buffer buffer
+      (special-mode)
+      (let ((inhibit-read-only t))
+        (insert text)
+        (ansi-osc-apply-on-region (point-min) (point-max))
+        (ansi-color-apply-on-region (point-min) (point-max)))
+      (when (buffer-live-p kitty)
+        (with-current-buffer kitty (erwm-utils--follow-terminal-directory))
+        (setq default-directory (buffer-local-value 'default-directory kitty)))
+      (goto-address-mode)
+      (compilation-minor-mode)
+      (goto-char (point-max)))
+    (pop-to-buffer buffer)))
 
 (defun erwm-utils-command (command)
   "Return an interactive command that runs the shell COMMAND with `erwm-utils-run'."

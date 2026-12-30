@@ -314,6 +314,48 @@ helper without a terminal, as kitty starts kitten __atexit__ first."
       (delete-directory start)
       (delete-directory moved))))
 
+(ert-deftest erwm-utils-test-terminal-text-asks-kitty-for-colours ()
+  "The text commands ask the buffer's kitty for an extent with colours.
+A buffer without kitty is an error."
+  (let (sent)
+    (cl-letf (((symbol-function 'erwm-utils--kitty-send)
+               (lambda (buffer command payload _callback)
+                 (push (list (buffer-name buffer) command payload) sent))))
+      (with-temp-buffer
+        (rename-buffer "kitty")
+        (setq erwm--app (erwm--window-create :app-id "kitty" :pid 4242))
+        (erwm-utils-terminal-scrollback)
+        (erwm-utils-terminal-last-output)
+        (setf (erwm--window-app-id erwm--app) "foot")
+        (should-error (erwm-utils-terminal-scrollback) :type 'user-error)))
+    (should (equal sent '(("kitty" "get-text"
+                           ((extent . "last_non_empty_output") (ansi . t)))
+                          ("kitty" "get-text" ((extent . "all") (ansi . t))))))))
+
+(ert-deftest erwm-utils-test-terminal-text-shows-in-a-buffer ()
+  "kitty's text shows read-only in kitty's directory, colours as faces.
+Escape sequences are gone, and a link becomes a button."
+  (let ((kitty (generate-new-buffer "kitty")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'erwm-utils--follow-terminal-directory) #'ignore))
+          (with-current-buffer kitty (setq default-directory "/tmp/"))
+          (erwm-utils--show-terminal-text
+           kitty "one \e[31mred\e[m \e]8;;https://example.org\e\\link\e]8;;\e\\\n")
+          (should (equal (buffer-string) "one red link\n"))
+          (should (seq-some (lambda (overlay)
+                              (equal (overlay-start overlay) 5))
+                            (overlays-in (point-min) (point-max))))
+          (should (button-at 9))
+          (should buffer-read-only)
+          (should goto-address-mode)
+          (should compilation-minor-mode)
+          (should (eobp))
+          (should (equal default-directory "/tmp/"))
+          (should-error (erwm-utils--show-terminal-text kitty nil) :type 'user-error))
+      (when (string-prefix-p "*kitty text*" (buffer-name))
+        (kill-buffer))
+      (kill-buffer kitty))))
+
 (ert-deftest erwm-utils-test-command-runs-a-shell-command ()
   "A command made from a shell string runs it and documents it."
   (let ((runs nil)
