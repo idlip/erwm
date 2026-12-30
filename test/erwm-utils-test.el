@@ -155,10 +155,11 @@ moving it to this tab changes nothing."
 (ert-deftest erwm-utils-test-terminal ()
   "The terminal runs the kitty command with the colours, or eshell without kitty.
 Only the command's first word must be a program.  Starting kitty
-makes theme changes recolour it."
+makes theme changes recolour it and kitty buffers track directories."
   (let ((erwm-utils-terminal-command "kitty --config /tmp/kitty.conf")
         (enable-theme-functions nil)
         (disable-theme-functions nil)
+        (erwm-app-mode-hook nil)
         (runs nil)
         (found nil))
     (cl-letf (((symbol-function 'erwm-utils-run)
@@ -177,6 +178,7 @@ makes theme changes recolour it."
     (should (equal found '("kitty")))
     (should (equal enable-theme-functions '(erwm-utils--recolor-terminals)))
     (should (equal disable-theme-functions '(erwm-utils--recolor-terminals)))
+    (should (equal erwm-app-mode-hook '(erwm-utils-terminal-track-directory)))
     (should (equal runs `((eshell t)
                           (run ,(mapconcat
                                  #'identity

@@ -135,13 +135,15 @@ It starts in `default-directory', or in home when that is remote."
 ;;;###autoload
 (defun erwm-utils-terminal ()
   "Start kitty with the Emacs colours, or a new eshell when kitty is missing.
-From then on, a theme change recolours each kitty it started."
+From then on, a theme change recolours each kitty it started, and
+kitty buffers follow their shell's directory."
   (interactive)
   (if (executable-find (car (split-string-shell-command
                              erwm-utils-terminal-command)))
       (progn
         (add-hook 'enable-theme-functions #'erwm-utils--recolor-terminals)
         (add-hook 'disable-theme-functions #'erwm-utils--recolor-terminals)
+        (add-hook 'erwm-app-mode-hook #'erwm-utils-terminal-track-directory)
         (erwm-utils-run (mapconcat #'identity
                                    (cons erwm-utils-terminal-command
                                          (mapcar #'shell-quote-argument
