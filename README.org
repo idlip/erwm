@@ -543,6 +543,14 @@ A kitty buffer follows its shell's directory: after =cd /tmp= in kitty, =C-x C-f
 
 =erwm-utils-terminal-run= runs a command in a new kitty, as =compile= does in a buffer. When it ends, kitty shows its exit status: =g= clears and runs it again, =q= closes kitty. =erwm-utils-terminal-project= and =erwm-utils-terminal-project-run= start in the project root. In eshell, =kitty claude= runs claude in a new kitty; =*kitty= runs the kitty program itself.
 
+A run's kitty has the app id =kitty-run=, so a =display-buffer-alist= rule places it, as rules place =*compilation*=. Without one, it takes the selected window, as every app does. At the bottom:
+
+#+begin_src emacs-lisp
+(add-to-list 'display-buffer-alist
+             `(,(erwm-app-match :app-id "kitty-run")
+               (display-buffer-at-bottom) (window-height . 0.3)))
+#+end_src
+
 These commands have no keys. For example:
 
 #+begin_src emacs-lisp

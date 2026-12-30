@@ -240,7 +240,7 @@ kitty, is an error."
       (cl-letf (((symbol-function 'executable-find) #'ignore))
         (should-error (erwm-utils-terminal-run "make test") :type 'user-error)))
     (let ((command (mapconcat #'shell-quote-argument
-                              (list "kitty" "sh" "-c" erwm-utils--run-script
+                              (list "kitty" "--class=kitty-run" "sh" "-c" erwm-utils--run-script
                                     "/bin/sh" "make test")
                               " ")))
       (should (equal runs `(("/project/" ,command) ("/elsewhere/" ,command)))))))
@@ -357,8 +357,8 @@ A large answer, as a TUI's scrollback, is read whole."
   (should-error (erwm-utils--kitty-data "") :type 'user-error))
 
 (ert-deftest erwm-utils-test-terminal-tracks-only-kitty ()
-  "Only a buffer with the app id kitty follows its shell's directory."
-  (dolist (case '(("kitty" . t) ("foot" . nil)))
+  "Only a kitty buffer, from s-RET or a run, follows its shell's directory."
+  (dolist (case '(("kitty" . t) ("kitty-run" . t) ("foot" . nil)))
     (with-temp-buffer
       (setq erwm--app (erwm--window-create :app-id (car case) :pid 4242))
       (erwm-utils-terminal-track-directory)

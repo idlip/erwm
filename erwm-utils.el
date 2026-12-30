@@ -163,14 +163,16 @@ g clears the screen and the scrollback and runs again, as compile does.")
 (defun erwm-utils-terminal-run (command)
   "Run shell COMMAND in a new kitty, as `compile' runs it in a buffer.
 When it ends, kitty shows its exit status; g runs it again, q closes
-kitty.  `erwm-utils-terminal-scrollback' brings the output to Emacs."
+kitty.  Its app id is kitty-run, for a `display-buffer-alist' rule.
+`erwm-utils-terminal-scrollback' brings the output to Emacs."
   (interactive (list (read-shell-command "Run in kitty: " nil
                                          'erwm-utils--terminal-run-history)))
   (when (string-blank-p command) (user-error "No command given"))
   (unless (erwm-utils--kitty-found-p)
     (user-error "No kitty: %s" erwm-utils-terminal-command))
   (erwm-utils--start-kitty
-   (list "sh" "-c" erwm-utils--run-script shell-file-name command)))
+   (list "--class=kitty-run" "sh" "-c" erwm-utils--run-script
+         shell-file-name command)))
 
 (declare-function project-root "project" (project))
 
@@ -188,6 +190,10 @@ kitty.  `erwm-utils-terminal-scrollback' brings the output to Emacs."
                                          'erwm-utils--terminal-run-history)))
   (let ((default-directory (project-root (project-current t))))
     (erwm-utils-terminal-run command)))
+
+(defun erwm-utils--kitty-buffer-p (&optional buffer)
+  "Return non-nil when BUFFER shows a kitty, from `erwm-utils-terminal' or a run."
+  (member (erwm-app-id buffer) '("kitty" "kitty-run")))
 
 (defun erwm-utils--kitty-found-p ()
   "Return non-nil when the first word of `erwm-utils-terminal-command' runs."
@@ -312,7 +318,7 @@ For the theme hooks; kitty also drops colours its programs set."
   (let ((colors (cl-loop for (key . rgb) in (erwm-utils--terminal-palette)
                          collect (cons (intern key) (or rgb :null)))))
     (dolist (buffer (buffer-list))
-      (when (and (equal (erwm-app-id buffer) "kitty")
+      (when (and (erwm-utils--kitty-buffer-p buffer)
                  (file-exists-p (erwm-utils--kitty-socket (erwm-app-pid buffer))))
         (erwm-utils--kitty-send buffer "set-colors"
                                 `((colors . ,colors) (all . t) (configured . t))
@@ -352,7 +358,7 @@ kitty starts helpers without a terminal before the shell."
 (defun erwm-utils-terminal-track-directory ()
   "Make a kitty buffer follow its shell's directory; for `erwm-app-mode-hook'.
 It matches the app id, as nixpkgs runs kitty as .kitty-wrapped."
-  (when (and (equal (erwm-app-id) "kitty") (erwm-app-pid))
+  (when (and (erwm-utils--kitty-buffer-p) (erwm-app-pid))
     (add-hook 'pre-command-hook #'erwm-utils--follow-terminal-directory nil t)))
 
 ;;;###autoload
@@ -390,7 +396,7 @@ It hides the kitty program in eshell; *kitty runs the program itself."
 (defun erwm-utils--kitty-get-text (extent ansi function)
   "Ask this buffer's kitty for its EXTENT text, with colours when ANSI.
 FUNCTION gets the kitty buffer and the text."
-  (unless (equal (erwm-app-id) "kitty")
+  (unless (erwm-utils--kitty-buffer-p)
     (user-error "This buffer shows no kitty"))
   (let ((kitty (current-buffer)))
     (erwm-utils--kitty-send kitty "get-text"
