@@ -763,6 +763,21 @@ The tab's buffer list and the mode come back as they were."
        (should (buffer-match-p default (get-buffer-create "*scratch*")))
        (should-not (buffer-match-p default inside))))))
 
+(ert-deftest erwm-utils-test-tab-focus-leaves-out-ignored-buffers ()
+  "A focused tab leaves out ignored buffers, even shown ones; nil ignores none.
+An unfocused tab still offers them."
+  (erwm-utils-test--with-tab
+   (lambda (inside _outside)
+     (should-not (default-value 'erwm-utils-tab-focus-ignored-buffers))
+     (let ((erwm-utils-tab-focus-ignored-buffers
+            (concat "\\`" (regexp-quote (buffer-name inside)) "\\'")))
+       (should (erwm-utils-tab-buffer-p inside))
+       (erwm-utils-tab-focus-mode 1)
+       (save-window-excursion
+         (display-buffer inside '(display-buffer-pop-up-window))
+         (should-not (erwm-utils-tab-buffer-p inside))))
+     (should (erwm-utils-tab-buffer-p inside)))))
+
 (ert-deftest erwm-utils-test-tab-buffer-list-follows-the-mode ()
   "All buffers with the mode off; with it on, the tab's buffers, recent first."
   (erwm-utils-test--with-tab

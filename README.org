@@ -573,7 +573,7 @@ C-x t F in tab 1  [1: all] [2: own] [3: own]   tab 1 lists every buffer again
 C-x t F in tab 1  [1: own] [2: own] [3: own]   tab 1 is focused again
 #+end_example
 
-A tab's own buffers are the buffers you switched to in it, the buffers it shows, and =*scratch*=, which every tab has (=erwm-utils-tab-focus-buffers=). A new tab starts with only the buffer it shows.
+A tab's own buffers are the buffers you switched to in it, the buffers it shows, and =*scratch*=, which every tab has (=erwm-utils-tab-focus-buffers=). A new tab starts with only the buffer it shows. Buffers that match =erwm-utils-tab-focus-ignored-buffers= (none by default) never belong to a focused tab, for example =(or "\\`\\*envrc" (derived-mode . help-mode))=.
 
 A day with three tabs:
 1. Put =(erwm-utils-tab-focus-mode 1)= in your config.

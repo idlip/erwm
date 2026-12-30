@@ -623,6 +623,13 @@ With the Org agenda: (or \"\\\\*scratch\\\\*\" (derived-mode . org-agenda-mode))
   :group 'erwm
   :package-version '(erwm . "0.2.0"))
 
+(defcustom erwm-utils-tab-focus-ignored-buffers nil
+  "Buffers that a focused tab leaves out, a `buffer-match-p' condition.
+For envrc and help: (or \"\\\\`\\\\*envrc\" (derived-mode . help-mode))."
+  :type 'buffer-predicate
+  :group 'erwm
+  :package-version '(erwm . "0.2.0"))
+
 (defvar erwm-utils--read-buffer-function nil
   "The `read-buffer-function' that `erwm-utils-tab-focus-mode' wraps.")
 
@@ -664,10 +671,11 @@ With the Org agenda: (or \"\\\\*scratch\\\\*\" (derived-mode . org-agenda-mode))
 (defun erwm-utils-tab-buffer-p (buffer)
   "Return non-nil when BUFFER belongs to the current tab, or the tab has no focus."
   (or (not (erwm-utils--tab-focused-p))
-      (buffer-match-p erwm-utils-tab-focus-buffers buffer)
-      (memq buffer (frame-parameter nil 'buffer-list))
-      (memq buffer (frame-parameter nil 'buried-buffer-list))
-      (get-buffer-window buffer)))
+      (and (not (buffer-match-p erwm-utils-tab-focus-ignored-buffers buffer))
+           (or (buffer-match-p erwm-utils-tab-focus-buffers buffer)
+               (memq buffer (frame-parameter nil 'buffer-list))
+               (memq buffer (frame-parameter nil 'buried-buffer-list))
+               (get-buffer-window buffer)))))
 
 (defun erwm-utils-tab-buffer-list ()
   "Return the buffers of the current tab, recent first, for Consult."
