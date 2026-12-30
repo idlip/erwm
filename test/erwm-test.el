@@ -1640,10 +1640,10 @@ by default the GTK portal's dialogs and picture-in-picture do."
           (kill-buffer buffer))))))
 
 (ert-deftest erwm-test-app-id-and-title ()
-  "The app id and title of a buffer's app are public; a buffer that shows
-no app has neither.  `erwm-app-mode-hook' already sees the app, and the
-app stays known when the buffer changes its major mode."
-  (let* ((window (erwm--window-create :app-id "foot" :title "shell"))
+  "The app id, title and pid of a buffer's app are public; a buffer that
+shows no app has none.  `erwm-app-mode-hook' already sees the app, and
+the app stays known when the buffer changes its major mode."
+  (let* ((window (erwm--window-create :app-id "foot" :title "shell" :pid 42))
          (seen nil)
          (erwm-app-mode-hook (list (lambda () (push (erwm-app-id) seen))))
          (buffer nil))
@@ -1655,12 +1655,14 @@ app stays known when the buffer changes its major mode."
           (should (equal seen '("foot")))
           (should (equal (erwm-app-id buffer) "foot"))
           (should (equal (erwm-app-title (buffer-name buffer)) "shell"))
+          (should (equal (erwm-app-pid buffer) 42))
           (with-current-buffer buffer
             (fundamental-mode)
             (should (equal (erwm-app-title) "shell")))
           (with-temp-buffer
             (should-not (erwm-app-id))
-            (should-not (erwm-app-title))))
+            (should-not (erwm-app-title))
+            (should-not (erwm-app-pid))))
       (erwm--kill-app-buffer buffer))))
 
 (ert-deftest erwm-test-app-match ()

@@ -685,7 +685,7 @@ Face: =erwm-floating-border=. Keymap: =erwm-mode-map=. Hooks: =erwm-mode-hook=, 
 
 The commands of erwm-utils are in [[#desktop-batteries-erwm-utils][Desktop batteries (erwm-utils)]].
 
-Functions for configuration: =erwm-app-match= (a =display-buffer-alist= condition), =erwm-app-id= and =erwm-app-title= (what a buffer's app is), =erwm-display-buffer-floating= (a =display-buffer= action), =erwm-read-text-field= (read the focused text field), =erwm-choose-screen-share= (the screen sharing chooser).
+Functions for configuration: =erwm-app-match= (a =display-buffer-alist= condition), =erwm-app-id=, =erwm-app-title= and =erwm-app-pid= (what a buffer's app is), =erwm-display-buffer-floating= (a =display-buffer= action), =erwm-read-text-field= (read the focused text field), =erwm-choose-screen-share= (the screen sharing chooser).
 
 * Changelog
 
@@ -695,7 +695,7 @@ Functions for configuration: =erwm-app-match= (a =display-buffer-alist= conditio
 - =C-x C-c= asks before it ends the session.
 - Blur behind translucent frames on a river built with =river-scenefx.patch= (=blur-background= and =alpha-background=).
 - Frames made by the user or a package (=C-x 5 2=, =emacsclient -c=, ediff) float and show.
-- =erwm-app-id= and =erwm-app-title=; =erwm-app-mode-hook= sees the app.
+- =erwm-app-id=, =erwm-app-title= and =erwm-app-pid=; =erwm-app-mode-hook= sees the app.
 - =erwm-utils-run=, =erwm-utils-command= and =erwm-utils-terminal=.
 - =erwm-utils-tab-focus-mode=: each tab keeps to its own buffers for =C-x b= and previous and next buffer.
 - Transient menus and =repeat-mode= keep their keys when started from an app.

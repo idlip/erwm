@@ -1251,6 +1251,16 @@ the same fact in exwm-title."
                     'erwm--app (window-normalize-buffer buffer-or-name))))
     (erwm--window-title app)))
 
+(defun erwm-app-pid (&optional buffer-or-name)
+  "Return the pid of the app shown in BUFFER-OR-NAME, or nil.
+BUFFER-OR-NAME defaults to the current buffer.  It is the
+unreliable_pid river sends: pids are reused, so use it to read the
+process, never to decide trust.  It is nil for a buffer that shows no
+app.  EXWM gives the same fact with exwm-manage-get-pid."
+  (when-let* ((app (buffer-local-value
+                    'erwm--app (window-normalize-buffer buffer-or-name))))
+    (erwm--window-pid app)))
+
 (defconst erwm--app-placeholder "This app is shown in another Emacs window.\n"
   "The text of an app buffer; the app itself shows in its Emacs window.")
 
