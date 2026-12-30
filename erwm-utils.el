@@ -33,6 +33,7 @@
 (require 'xdg)
 (require 'ansi-color)
 (require 'ansi-osc)
+(require 'thingatpt)
 
 (defun erwm-utils--desktop-files ()
   "Return every desktop file, the user's first."
@@ -340,33 +341,54 @@ It matches the app id, as nixpkgs runs kitty as .kitty-wrapped."
 
 ;;;###autoload
 (defun erwm-utils-terminal-scrollback ()
-  "Show this kitty's scrollback, with its colours, in a read-only buffer."
+  "Show this kitty's scrollback, or a TUI's screen, in place of kitty."
   (interactive)
-  (erwm-utils--terminal-text "all"))
+  (erwm-utils--kitty-get-text "all" t #'erwm-utils--show-terminal-text))
 
 ;;;###autoload
 (defun erwm-utils-terminal-last-output ()
-  "Show this kitty's last non-empty command output in a read-only buffer.
+  "Show this kitty's last non-empty command output in place of kitty.
 kitty finds it through its shell integration."
   (interactive)
-  (erwm-utils--terminal-text "last_non_empty_output"))
+  (erwm-utils--kitty-get-text "last_non_empty_output" t
+                              #'erwm-utils--show-terminal-text))
 
-(defun erwm-utils--terminal-text (extent)
-  "Ask this buffer's kitty for its EXTENT text with colours, then show it."
+(defun erwm-utils--kitty-get-text (extent ansi function)
+  "Ask this buffer's kitty for its EXTENT text, with colours when ANSI.
+FUNCTION gets the kitty buffer and the text."
   (unless (equal (erwm-app-id) "kitty")
     (user-error "This buffer shows no kitty"))
   (let ((kitty (current-buffer)))
-    (erwm-utils--kitty-send kitty "get-text" `((extent . ,extent) (ansi . t))
-                            (lambda (text)
-                              (erwm-utils--show-terminal-text kitty text)))))
+    (erwm-utils--kitty-send kitty "get-text"
+                            `((extent . ,extent) (ansi . ,(if ansi t :false)))
+                            (lambda (text) (funcall function kitty text)))))
+
+(defvar-keymap erwm-utils-terminal-text-mode-map
+  :parent special-mode-map
+  "q" #'kill-current-buffer)
+
+(define-derived-mode erwm-utils-terminal-text-mode special-mode "kitty text"
+  "Mode for kitty's text, shown read-only in place of kitty; q goes back.
+Lines keep kitty's width.  URLs, OSC 8 links and file:line are buttons,
+and `thing-at-point' sees the URL of a link."
+  (setq truncate-lines t)
+  (setq-local thing-at-point-provider-alist
+              (cons '(url . erwm-utils--terminal-link-at-point)
+                    thing-at-point-provider-alist))
+  (goto-address-mode)
+  (compilation-shell-minor-mode))
+
+(defun erwm-utils--terminal-link-at-point ()
+  "Return the URL of the OSC 8 link at point, or nil."
+  (get-text-property (point) 'browse-url-data))
 
 (defun erwm-utils--show-terminal-text (kitty text)
-  "Show TEXT of the KITTY buffer read-only, in kitty's directory.
-Colours and links become faces and buttons, file:line a jump."
+  "Show TEXT of the KITTY buffer in kitty's window, in kitty's directory.
+Colours become faces; escape sequences go."
   (unless text (user-error "No window in this kitty"))
   (let ((buffer (generate-new-buffer "*kitty text*")))
     (with-current-buffer buffer
-      (special-mode)
+      (erwm-utils-terminal-text-mode)
       (let ((inhibit-read-only t))
         (insert text)
         (ansi-osc-apply-on-region (point-min) (point-max))
@@ -374,10 +396,10 @@ Colours and links become faces and buttons, file:line a jump."
       (when (buffer-live-p kitty)
         (with-current-buffer kitty (erwm-utils--follow-terminal-directory))
         (setq default-directory (buffer-local-value 'default-directory kitty)))
-      (goto-address-mode)
-      (compilation-minor-mode)
       (goto-char (point-max)))
-    (pop-to-buffer buffer)))
+    (when-let* ((window (get-buffer-window kitty)))
+      (select-window window))
+    (pop-to-buffer-same-window buffer)))
 
 (defun erwm-utils-command (command)
   "Return an interactive command that runs the shell COMMAND with `erwm-utils-run'."

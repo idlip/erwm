@@ -395,12 +395,18 @@ A buffer without kitty is an error."
                           ("kitty" "get-text" ((extent . "all") (ansi . t))))))))
 
 (ert-deftest erwm-utils-test-terminal-text-shows-in-a-buffer ()
-  "kitty's text shows read-only in kitty's directory, colours as faces.
-Escape sequences are gone, and a link becomes a button."
-  (let ((kitty (generate-new-buffer "kitty")))
+  "kitty's text shows read-only in kitty's window and directory.
+Colours are faces, escape sequences are gone, lines are not wrapped,
+and a link is a button whose URL `thing-at-point' sees.  q kills the
+buffer and kitty shows again."
+  (let ((kitty (generate-new-buffer "kitty"))
+        (kitty-window (selected-window)))
     (unwind-protect
         (cl-letf (((symbol-function 'erwm-utils--follow-terminal-directory) #'ignore))
           (with-current-buffer kitty (setq default-directory "/tmp/"))
+          (switch-to-buffer kitty)
+          (select-window (split-window))
+          (switch-to-buffer "*scratch*")
           (erwm-utils--show-terminal-text
            kitty "one \e[31mred\e[m \e]8;;https://example.org\e\\link\e]8;;\e\\\n")
           (should (equal (buffer-string) "one red link\n"))
@@ -408,12 +414,22 @@ Escape sequences are gone, and a link becomes a button."
                               (equal (overlay-start overlay) 5))
                             (overlays-in (point-min) (point-max))))
           (should (button-at 9))
+          (should (equal (save-excursion (goto-char 9) (thing-at-point 'url))
+                         "https://example.org"))
+          (should (eq (selected-window) kitty-window))
+          (should (eq (window-buffer) (current-buffer)))
+          (should truncate-lines)
           (should buffer-read-only)
           (should goto-address-mode)
-          (should compilation-minor-mode)
+          (should compilation-shell-minor-mode)
           (should (eobp))
           (should (equal default-directory "/tmp/"))
-          (should-error (erwm-utils--show-terminal-text kitty nil) :type 'user-error))
+          (should-error (erwm-utils--show-terminal-text kitty nil) :type 'user-error)
+          (let ((text (current-buffer)))
+            (call-interactively (keymap-lookup nil "q"))
+            (should-not (buffer-live-p text)))
+          (should (eq (window-buffer) kitty)))
+      (delete-other-windows)
       (when (string-prefix-p "*kitty text*" (buffer-name))
         (kill-buffer))
       (kill-buffer kitty))))
