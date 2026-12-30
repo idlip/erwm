@@ -141,20 +141,36 @@ It starts in `default-directory', or in home when that is remote."
       (erwm-utils--start-kitty nil)
     (eshell t)))
 
+(defconst erwm-utils--run-script
+  "while :; do
+  \"$0\" -c \"$1\"; status=$?
+  printf '\\n[exit %d]  g: run again  q: quit' \"$status\"
+  key=
+  while [ \"$key\" != g ] && [ \"$key\" != q ]; do
+    key=$(stty -icanon -echo 2>/dev/null; dd bs=1 count=1 2>/dev/null; stty icanon echo 2>/dev/null)
+    [ -n \"$key\" ] || exit
+  done
+  [ \"$key\" = q ] && exit
+  printf '\\033[H\\033[2J\\033[3J'
+done"
+  "POSIX sh loop of `erwm-utils-terminal-run': $0 -c $1, then g or q.
+g clears the screen and the scrollback and runs again, as compile does.")
+
 (defvar erwm-utils--terminal-run-history nil
   "Commands run with `erwm-utils-terminal-run'.")
 
 ;;;###autoload
 (defun erwm-utils-terminal-run (command)
-  "Run shell COMMAND in a new kitty, which stays open at a shell after it.
-As `compile', in a terminal; `erwm-utils-terminal-scrollback' brings
-the output to Emacs."
+  "Run shell COMMAND in a new kitty, as `compile' runs it in a buffer.
+When it ends, kitty shows its exit status; g runs it again, q closes
+kitty.  `erwm-utils-terminal-scrollback' brings the output to Emacs."
   (interactive (list (read-shell-command "Run in kitty: " nil
                                          'erwm-utils--terminal-run-history)))
   (when (string-blank-p command) (user-error "No command given"))
   (unless (erwm-utils--kitty-found-p)
     (user-error "No kitty: %s" erwm-utils-terminal-command))
-  (erwm-utils--start-kitty (list "--hold" shell-file-name shell-command-switch command)))
+  (erwm-utils--start-kitty
+   (list "sh" "-c" erwm-utils--run-script shell-file-name command)))
 
 (declare-function project-root "project" (project))
 

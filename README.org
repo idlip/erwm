@@ -501,7 +501,7 @@ The patch is not part of river. Report its problems to erwm, never to river.
 |------------------------------+--------------------------------------------------------------------------------------------------|
 | =erwm-utils-launch=            | run a desktop app with =completing-read=; with a prefix, also app actions and =PATH= programs        |
 | =erwm-utils-terminal=          | start kitty with the colours of the Emacs theme, or a new eshell when kitty is missing             |
-| =erwm-utils-terminal-run=      | run a shell command in a new kitty, which stays open after it                                    |
+| =erwm-utils-terminal-run=      | run a shell command in a new kitty, as =compile= does; =g= runs it again, =q= closes kitty         |
 | =erwm-utils-terminal-project=  | start kitty in the project root; =-project-run= runs a command there                               |
 | =erwm-utils-terminal-scrollback= | show kitty's scrollback, or a TUI's screen, read-only in place of kitty                        |
 | =erwm-utils-terminal-last-output= | show the last command's output in place of kitty; =-copy-last-output= copies it                |
@@ -541,7 +541,7 @@ A kitty buffer follows its shell's directory: after =cd /tmp= in kitty, =C-x C-f
 
 =erwm-utils-terminal-last-output= shows only the last command's output, and =erwm-utils-terminal-copy-last-output= puts it in the kill ring. Both need kitty's shell integration, which kitty turns on by default.
 
-=erwm-utils-terminal-run= runs a command in a new kitty, as =compile= does in a buffer, and the kitty stays open after it. =erwm-utils-terminal-project= and =erwm-utils-terminal-project-run= start in the project root. In eshell, =kitty claude= runs claude in a new kitty; =*kitty= runs the kitty program itself.
+=erwm-utils-terminal-run= runs a command in a new kitty, as =compile= does in a buffer. When it ends, kitty shows its exit status: =g= clears and runs it again, =q= closes kitty. =erwm-utils-terminal-project= and =erwm-utils-terminal-project-run= start in the project root. In eshell, =kitty claude= runs claude in a new kitty; =*kitty= runs the kitty program itself.
 
 These commands have no keys. For example:
 

@@ -216,8 +216,8 @@ A kitty that erwm did not start has no socket and is left alone."
       (mapc #'kill-buffer buffers)
       (delete-directory runtime t))))
 
-(ert-deftest erwm-utils-test-terminal-run-holds-kitty-open ()
-  "A command runs through the shell in a kitty that stays open after it.
+(ert-deftest erwm-utils-test-terminal-run-loops-in-kitty ()
+  "A command runs through the shell in kitty, inside the g and q loop.
 In a project, it runs in the project's root.  A blank command, or no
 kitty, is an error."
   (let ((shell-file-name "/bin/sh")
@@ -239,9 +239,29 @@ kitty, is an error."
         (should-error (erwm-utils-terminal-run " ") :type 'user-error))
       (cl-letf (((symbol-function 'executable-find) #'ignore))
         (should-error (erwm-utils-terminal-run "make test") :type 'user-error)))
-    (let ((command (concat "kitty --hold /bin/sh -c "
-                           (shell-quote-argument "make test"))))
+    (let ((command (mapconcat #'shell-quote-argument
+                              (list "kitty" "sh" "-c" erwm-utils--run-script
+                                    "/bin/sh" "make test")
+                              " ")))
       (should (equal runs `(("/project/" ,command) ("/elsewhere/" ,command)))))))
+
+(ert-deftest erwm-utils-test-terminal-run-script-keys ()
+  "The loop runs the command, shows its status, reruns on g and ends on q.
+Other keys wait; the end of input ends it instead of spinning."
+  (with-temp-buffer
+    (let ((input (make-temp-file "erwm-keys-" nil nil "xgq")))
+      (unwind-protect
+          (should (= 0 (call-process "timeout" input t nil "5" "sh" "-c"
+                                     erwm-utils--run-script "sh" "echo ran; exit 3")))
+        (delete-file input)))
+    (should (= 2 (how-many "ran$" (point-min) (point-max))))
+    (should (= 2 (how-many (regexp-quote "[exit 3]  g: run again  q: quit")
+                           (point-min) (point-max)))))
+  (let ((input (make-temp-file "erwm-keys-" nil nil "x")))
+    (unwind-protect
+        (should (/= 124 (call-process "timeout" input nil nil "5" "sh" "-c"
+                                      erwm-utils--run-script "sh" "true")))
+      (delete-file input))))
 
 (ert-deftest erwm-utils-test-terminal-control-is-private ()
   "kitty listens on a socket per pid in a 0700 directory, socket requests only.
