@@ -334,8 +334,10 @@ apps that open later."
   :package-version '(erwm . "0.2.0"))
 
 (defvar-local erwm-screencast-blocked nil
-  "Non-nil keeps the app of this buffer out of a screencast.
-Set it with `erwm-screencast-block-toggle'.")
+  "Non-nil keeps this buffer, or its app, out of a screencast.
+While the monitor that shows it is shared, an app hides and a buffer
+shows `erwm--screencast-placeholder' instead of its text, on the
+monitor too.  Set it with `erwm-screencast-block-toggle'.")
 
 (defcustom erwm-screencast-blocked-apps nil
   "Apps that stay out of a screencast, as the list of plists they match.
@@ -649,7 +651,9 @@ its interface: erwm keeps window data in its own tables."
   (globals (make-hash-table)
            :documentation "(INTERFACE . VERSION) of each global, by name.")
   (callbacks (make-hash-table)
-             :documentation "Function for each wl_callback id."))
+             :documentation "Function for each wl_callback id.")
+  (screencast-covers
+   nil :documentation "Overlays that hide blocked buffers from a share."))
 
 (defun erwm--interface (interface)
   "Return the protocol table entry of INTERFACE.
@@ -1046,6 +1050,7 @@ return as soon as data comes: Info node `(elisp)Accepting Output'."
                                      #'erwm--manage-workspaces
                                      #'erwm--manage-apps
                                      #'erwm--manage-placement
+                                     #'erwm--manage-blocked-buffers
                                      #'erwm--manage-left-floats
                                      #'erwm--manage-focus
                                      #'erwm--manage-default-output
@@ -1536,8 +1541,9 @@ kills it later.  rau and EXWM keep the buffer the same way."
 
 (defun erwm--end-session (connection)
   "Forget the erwm session on CONNECTION, which has closed.
-Stop following Emacs windows, and kill the app buffers: erwm no longer
-manages their apps, and a new session gives each app a new buffer.
+Stop following Emacs windows, uncover blocked buffers, and kill the
+app buffers: erwm no longer manages their apps, and a new session
+gives each app a new buffer.
 The sentinel runs this however the connection closed, also right
 inside `erwm--disconnect': `delete-process' runs the sentinel at once
 \(status_notify in process.c)."
@@ -1554,6 +1560,7 @@ inside `erwm--disconnect': `delete-process' runs the sentinel at once
     (setq erwm--connection nil)
     (when erwm-mode
       (erwm-mode -1)))
+  (mapc #'delete-overlay (erwm--connection-screencast-covers connection))
   (maphash (lambda (_id window)
              (erwm--kill-app-buffer (erwm--window-buffer window)))
            (erwm--connection-windows connection)))
@@ -2534,6 +2541,64 @@ It does when its buffer has `erwm-screencast-blocked' set or matches
                                (erwm--window-buffer window))
            (erwm--app-in-list-p window erwm-screencast-blocked-apps))))
 
+(defconst erwm--screencast-placeholder
+  "This buffer is hidden while its monitor is shared.\n"
+  "What a buffer kept out of a screencast shows instead of its text.")
+
+(defun erwm--manage-blocked-buffers (connection)
+  "Cover each blocked buffer in the windows of shared outputs on CONNECTION.
+An Emacs frame is one river window, so river cannot hide one buffer
+in it; erwm covers the text in that Emacs window (`erwm--cover-window').
+A cover that still fits stays, the others go."
+  (let ((old (erwm--connection-screencast-covers connection))
+        (new nil))
+    (dolist (window (erwm--blocked-buffer-windows connection))
+      (push (or (seq-find (lambda (cover)
+                            (and (eq (overlay-get cover 'window) window)
+                                 (eq (overlay-buffer cover)
+                                     (window-buffer window))))
+                          old)
+                (erwm--cover-window window))
+            new))
+    (dolist (cover old)
+      (unless (memq cover new)
+        (delete-overlay cover)))
+    (setf (erwm--connection-screencast-covers connection) new)))
+
+(defun erwm--blocked-buffer-windows (connection)
+  "Return the Emacs windows on shared outputs of CONNECTION with a blocked buffer.
+An app buffer is left out: its app hides in river instead
+\(`erwm--screencast-hidden-p')."
+  (cl-loop for window in (window-list-1 nil 'nomini 'visible)
+           for buffer = (window-buffer window)
+           when (and (buffer-local-value 'erwm-screencast-blocked buffer)
+                     (not (buffer-local-value 'erwm--app buffer))
+                     (erwm--frame-shared-p connection (window-frame window)))
+           collect window))
+
+(defun erwm--frame-shared-p (connection frame)
+  "Return non-nil while the output of CONNECTION that shows FRAME is captured.
+A floating frame counts on the output under it."
+  (let ((output (or (erwm--frame-output connection frame)
+                    (when-let* ((window (erwm--shown-frame-window
+                                         connection frame))
+                                (box (erwm--window-box window)))
+                      (erwm--output-under connection box)))))
+    (and output (> (erwm--output-captures output) 0))))
+
+(defun erwm--cover-window (window)
+  "Cover the buffer of WINDOW in WINDOW alone, and return the overlay.
+The overlay spans the whole buffer and grows with it; its window
+property keeps the text readable in other windows, Info node
+`(elisp)Overlay Properties'."
+  (with-current-buffer (window-buffer window)
+    (save-restriction
+      (widen)
+      (let ((cover (make-overlay (point-min) (point-max) nil nil t)))
+        (overlay-put cover 'window window)
+        (overlay-put cover 'display erwm--screencast-placeholder)
+        cover))))
+
 (defun erwm--screencast-hidden-p (connection window frame-window)
   "Return non-nil when the app WINDOW on CONNECTION must hide while shared.
 FRAME-WINDOW is the river window of the frame that shows it, and its
@@ -2544,10 +2609,8 @@ output is the one that matters."
          (and output (> (erwm--output-captures output) 0)))))
 
 (defun erwm-screencast-block-toggle ()
-  "Toggle whether the app of the current buffer stays out of a screencast."
+  "Toggle whether the current buffer, or its app, stays out of a screencast."
   (interactive)
-  (unless erwm--app
-    (user-error "erwm: This is not an app buffer"))
   (setq erwm-screencast-blocked (not erwm-screencast-blocked))
   (message "erwm: %s %s in a screencast" (buffer-name)
            (if erwm-screencast-blocked "stays out" "shows"))

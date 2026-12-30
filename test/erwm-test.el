@@ -4600,14 +4600,12 @@ scale: edges 2 and 12 at scale 2 give a box 5 wide."
       (kill-buffer buffer))))
 
 (ert-deftest erwm-test-screencast-toggle ()
-  "The toggle flips the flag of an app buffer and asks for a manage sequence."
-  (let ((buffer (generate-new-buffer "app"))
+  "The toggle flips the flag of any buffer and asks for a manage sequence."
+  (let ((buffer (generate-new-buffer "notes"))
         (sent nil)
         (inhibit-message t))
     (unwind-protect
         (with-current-buffer buffer
-          (should-error (erwm-screencast-block-toggle) :type 'user-error)
-          (setq erwm--app (erwm--window-create))
           (let ((erwm--connection (erwm--connection-create :manager 5)))
             (erwm-test--with-stub-send sent
               (erwm-screencast-block-toggle)
@@ -4616,6 +4614,56 @@ scale: edges 2 and 12 at scale 2 give a box 5 wide."
               (should-not erwm-screencast-blocked)))
           (should (equal sent '((5 manage-dirty) (5 manage-dirty)))))
       (kill-buffer buffer))))
+
+(ert-deftest erwm-test-blocked-buffer-is-covered-while-shared ()
+  "A blocked buffer is covered in its window while its output is shared.
+The cover stays the same overlay while it fits, goes when sharing
+ends, and goes when the session ends.  A blocked app buffer is left
+to river."
+  (let* ((connection (erwm--connection-create))
+         (output (erwm--output-create :id 10 :captures 1))
+         (secret (generate-new-buffer "secret"))
+         (app (generate-new-buffer "app"))
+         (old-buffer (window-buffer (selected-window))))
+    (unwind-protect
+        (cl-letf (((symbol-function 'erwm--frame-output)
+                   (lambda (_connection _frame) output)))
+          (with-current-buffer secret
+            (insert "password")
+            (setq erwm-screencast-blocked t))
+          (with-current-buffer app
+            (setq erwm-screencast-blocked t
+                  erwm--app (erwm--window-create)))
+          (set-window-buffer (selected-window) app)
+          (erwm--manage-blocked-buffers connection)
+          (should-not (erwm--connection-screencast-covers connection))
+          (set-window-buffer (selected-window) secret)
+          (erwm--manage-blocked-buffers connection)
+          (let ((cover (car (erwm--connection-screencast-covers connection))))
+            (should (eq (overlay-buffer cover) secret))
+            (should (eq (overlay-get cover 'window) (selected-window)))
+            (should (equal (overlay-get cover 'display)
+                           erwm--screencast-placeholder))
+            (with-current-buffer secret
+              (goto-char (point-max))
+              (insert "!"))
+            (should (= (overlay-end cover) (with-current-buffer secret
+                                              (point-max))))
+            (erwm--manage-blocked-buffers connection)
+            (should (equal (erwm--connection-screencast-covers connection)
+                           (list cover)))
+            (setf (erwm--output-captures output) 0)
+            (erwm--manage-blocked-buffers connection)
+            (should-not (overlay-buffer cover))
+            (should-not (erwm--connection-screencast-covers connection)))
+          (setf (erwm--output-captures output) 1)
+          (erwm--manage-blocked-buffers connection)
+          (let ((cover (car (erwm--connection-screencast-covers connection))))
+            (erwm--end-session connection)
+            (should-not (overlay-buffer cover))))
+      (set-window-buffer (selected-window) old-buffer)
+      (kill-buffer secret)
+      (kill-buffer app))))
 
 (provide 'erwm-test)
 ;;; erwm-test.el ends here

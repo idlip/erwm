@@ -413,7 +413,7 @@ Some systems start xdg-desktop-portal-wlr with =--config=, and then it reads no 
 
 The portal runs =emacsclient=, so =emacsclient= must be on the portal service's =PATH=. Without it the chooser prints nothing and every share is declined, with only "no output found" in the portal's log. NixOS gives user services a fixed =PATH=; add the Emacs package there, for example =systemd.user.services.xdg-desktop-portal-wlr.path = [ my-emacs ];=.
 
-To keep an app out of a shared monitor, list it in =erwm-screencast-blocked-apps= (plists as in =erwm-floating-apps=), or run =M-x erwm-screencast-block-toggle= in its buffer. While its monitor is shared, the app hides, on the monitor too: river cannot black it out in the stream alone.
+To keep an app out of a shared monitor, list it in =erwm-screencast-blocked-apps= (plists as in =erwm-floating-apps=), or run =M-x erwm-screencast-block-toggle= in its buffer. While its monitor is shared, the app hides, on the monitor too: river cannot black it out in the stream alone. The same toggle works in any Emacs buffer: while its monitor is shared, each window that shows it says "This buffer is hidden while its monitor is shared." instead of its text.
 
 * File chooser
 
@@ -710,15 +710,15 @@ Face: =erwm-floating-border=. Keymap: =erwm-mode-map=. Hooks: =erwm-mode-hook=, 
 
 * Commands and functions
 
-| Command                      | Does                                              |
-|------------------------------+---------------------------------------------------|
-| =erwm-mode=                    | start or stop erwm                                |
-| =erwm-floating-toggle=         | float the selected buffer, or tile a floating one |
-| =erwm-fullscreen-toggle=       | fullscreen an app, or zoom the frame              |
-| =erwm-passthrough-toggle=      | pass the Emacs keys to the app, or end that       |
-| =erwm-output-set-scale=        | set a monitor's scale now                         |
-| =erwm-screencast-block-toggle= | keep this app out of a screen share, or end that  |
-| =erwm-insert-text=             | insert text into the focused app                  |
+| Command                      | Does                                                  |
+|------------------------------+-------------------------------------------------------|
+| =erwm-mode=                    | start or stop erwm                                    |
+| =erwm-floating-toggle=         | float the selected buffer, or tile a floating one     |
+| =erwm-fullscreen-toggle=       | fullscreen an app, or zoom the frame                  |
+| =erwm-passthrough-toggle=      | pass the Emacs keys to the app, or end that           |
+| =erwm-output-set-scale=        | set a monitor's scale now                             |
+| =erwm-screencast-block-toggle= | keep this buffer or app out of a screen share/capture |
+| =erwm-insert-text=             | insert text into the focused app                      |
 
 The commands of erwm-utils are in [[#desktop-batteries-erwm-utils][Desktop batteries (erwm-utils)]].
 
