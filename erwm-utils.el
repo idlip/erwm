@@ -749,8 +749,20 @@ A frame's first tab, which `tab-bar-tabs' makes on first use, keeps its buffers.
       (pop-to-buffer buffer '((display-buffer-in-tab) (reusable-frames . t)))
     (pop-to-buffer-same-window buffer)))
 
+(defcustom erwm-utils-edit-major-mode-function #'text-mode
+  "Major mode of a new `erwm-utils-edit' buffer.
+As emacs-everywhere-major-mode-function."
+  :type '(choice (function-item text-mode)
+                 (function-item fundamental-mode)
+                 (function-item org-mode)
+                 (function-item markdown-mode)
+                 function)
+  :group 'erwm
+  :package-version '(erwm . "0.2.0"))
+
 (defvar-local erwm-utils--edit-field nil
   "The text field this buffer edits, from `erwm-read-text-field'.")
+(put 'erwm-utils--edit-field 'permanent-local t)
 
 (defvar-keymap erwm-utils-edit-mode-map
   "C-c C-c" #'erwm-utils-edit-finish
@@ -761,7 +773,13 @@ A frame's first tab, which `tab-bar-tabs' makes on first use, keeps its buffers.
   :lighter " Edit"
   (setq header-line-format
         (substitute-command-keys
-         "\\[erwm-utils-edit-finish] send  \\[erwm-utils-edit-cancel] drop")))
+         "\\[erwm-utils-edit-finish] send  \\[erwm-utils-edit-cancel] drop"))
+  (add-hook 'after-change-major-mode-hook #'erwm-utils--edit-keep-mode nil t))
+
+(defun erwm-utils--edit-keep-mode ()
+  "Turn `erwm-utils-edit-mode' back on after the user picks a major mode."
+  (erwm-utils-edit-mode))
+(put 'erwm-utils--edit-keep-mode 'permanent-local-hook t)
 
 ;;;###autoload
 (defun erwm-utils-edit ()
@@ -800,7 +818,7 @@ A frame's first tab, which `tab-bar-tabs' makes on first use, keeps its buffers.
       (goto-char (if (and cursor (= cursor (plist-get field :anchor)))
                      (1+ cursor)
                    (point-min)))
-      (text-mode)
+      (funcall erwm-utils-edit-major-mode-function)
       (erwm-utils-edit-mode)
       (setq erwm-utils--edit-field field))))
 

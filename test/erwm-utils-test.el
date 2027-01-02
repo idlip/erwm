@@ -927,6 +927,21 @@ An unfocused tab still offers them."
       (should (equal (erwm-utils-test--edit selected)
                      (list "world" 1 selected))))))
 
+(ert-deftest erwm-utils-test-edit-survives-a-major-mode ()
+  "The option picks the major mode; a mode the user picks keeps the edit."
+  (let ((field (list :text "hi" :cursor 0 :anchor 0 :password nil))
+        (erwm-utils-edit-major-mode-function #'fundamental-mode))
+    (save-window-excursion
+      (erwm-utils--edit-field field)
+      (unwind-protect
+          (progn
+            (should (eq major-mode 'fundamental-mode))
+            (org-mode)
+            (should (eq erwm-utils--edit-field field))
+            (should (eq (key-binding (kbd "C-c C-c")) #'erwm-utils-edit-finish))
+            (should header-line-format))
+        (kill-buffer)))))
+
 (defun erwm-utils-test--field-text (field primary)
   "Return the edit text for FIELD when PRIMARY holds PRIMARY, or nil if read."
   (let ((read nil))
